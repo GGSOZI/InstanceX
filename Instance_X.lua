@@ -13362,7 +13362,8 @@ local function main()
 		SaveGuis = true,
 		SaveBackpack = true,
 		SavePlayerScripts = true,
-		SafeMode = true,
+		SafeMode = false,
+		FakeDisconnect = false,
 		MaxInstances = 400000,
 		SaveRemoteLogs = true,
 		OutPlace = true,
@@ -13508,7 +13509,7 @@ local function main()
 		end
 
 		local reg = { flag = {}, svc = {}, num = {} }
-		local FLAGS = { "SaveEverything", "SaveGuis", "SaveBackpack", "SavePlayerScripts", "SafeMode", "Decompile", "NilInstances", "RemovePlayerCharacters", "SavePlayers", "IsolateStarterPlayer", "IgnoreDefaultProps", "ShowStatus", "SaveRemoteLogs", "OutPlace", "OutClient", "ClientAnims", "SaveTerrain", "SaveNPCs", "SaveSounds", "SaveVFX", "SaveLights", "SaveWorldGuis", "SaveAnimObjs", "SaveScripts", "SaveTransform", "OnlyPicked", "CopyM1" }
+		local FLAGS = { "SaveEverything", "SaveGuis", "SaveBackpack", "SavePlayerScripts", "SafeMode", "FakeDisconnect", "Decompile", "NilInstances", "RemovePlayerCharacters", "SavePlayers", "IsolateStarterPlayer", "IgnoreDefaultProps", "ShowStatus", "SaveRemoteLogs", "OutPlace", "OutClient", "ClientAnims", "SaveTerrain", "SaveNPCs", "SaveSounds", "SaveVFX", "SaveLights", "SaveWorldGuis", "SaveAnimObjs", "SaveScripts", "SaveTransform", "OnlyPicked", "CopyM1" }
 		local SVCS = { "Workspace", "Lighting", "ReplicatedStorage", "ReplicatedFirst", "StarterGui", "StarterPack", "StarterPlayer", "SoundService", "Teams", "Chat", "Other" }
 		local NUMS = { "MaxInstances", "DecompileTimeout", "MaxThreads" }
 		local PROFILE_FILE = "InstanceX/copy_profiles.json"
@@ -14020,6 +14021,9 @@ local function main()
 		local Safe = AddCheckbox("Smooth mode (less lag, never freezes the game)", SaveInstanceArgs.SafeMode)
 		reg.flag.SafeMode = Safe
 		Safe.OnInput:Connect(function() SaveInstanceArgs.SafeMode = Safe.Toggled end)
+		local Fake = AddCheckbox("Safe mode (fake disconects to download)", SaveInstanceArgs.FakeDisconnect)
+		reg.flag.FakeDisconnect = Fake
+		Fake.OnInput:Connect(function() SaveInstanceArgs.FakeDisconnect = Fake.Toggled end)
 		local MaxInst = AddTextbox("Max instances to save", SaveInstanceArgs.MaxInstances, 70)
 		reg.num.MaxInstances = MaxInst.TextBox
 		MaxInst.TextBox.FocusLost:Connect(function()
@@ -15405,20 +15409,20 @@ DefaultSettings = (function()
 		},
 		Theme = {
 			_Recurse = true,
-			Main1 = rgb(24,24,24),
-			Main2 = rgb(15,15,15),
-			Outline1 = rgb(34,34,34),
-			Outline2 = rgb(34,34,34),
-			Outline3 = rgb(34,34,34),
-			TextBox = rgb(9,9,9),
-			Menu = rgb(9,9,9),
-			ListSelection = rgb(55,55,55),
-			Button = rgb(40,40,40),
-			ButtonHover = rgb(48,48,48),
-			ButtonPress = rgb(25,25,25),
-			Highlight = rgb(39,39,39),
+			Main1 = rgb(52,52,52),
+			Main2 = rgb(45,45,45),
+			Outline1 = rgb(33,33,33),
+			Outline2 = rgb(55,55,55),
+			Outline3 = rgb(30,30,30),
+			TextBox = rgb(38,38,38),
+			Menu = rgb(32,32,32),
+			ListSelection = rgb(11,90,175),
+			Button = rgb(60,60,60),
+			ButtonHover = rgb(68,68,68),
+			ButtonPress = rgb(40,40,40),
+			Highlight = rgb(75,75,75),
 			Text = rgb(255,255,255),
-			PlaceholderText = rgb(160,160,160),
+			PlaceholderText = rgb(100,100,100),
 			Important = rgb(255,0,0),
 			ExplorerIconMap = "",
 			MiscIconMap = "",
@@ -15726,6 +15730,159 @@ Main = (function()
 		env.isfolder = isfolder
 		env.readfile = readfile
 		env.writefile = writefile
+
+		-- ===== download notice: small bright green text at the top of the screen =====
+		Main.DownloadNote = (function()
+			local DN = { tok = 0 }
+			local label
+			local function host()
+				local ok, h = pcall(function() return (gethui and gethui()) or game:GetService("CoreGui") end)
+				if ok and h then return h end
+				return game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
+			end
+			local function ensure()
+				if label and label.Parent then return label end
+				local gui = Instance.new("ScreenGui")
+				gui.Name = "IXDownloadNote"
+				gui.IgnoreGuiInset = true
+				gui.ResetOnSpawn = false
+				gui.DisplayOrder = 2147483000
+				label = Instance.new("TextLabel")
+				label.AnchorPoint = Vector2.new(0.5, 0)
+				label.Position = UDim2.new(0.5, 0, 0, 6)
+				label.Size = UDim2.new(0, 0, 0, 20)
+				label.AutomaticSize = Enum.AutomaticSize.X
+				label.BackgroundColor3 = Color3.new(0, 0, 0)
+				label.BackgroundTransparency = 0.45
+				label.BorderSizePixel = 0
+				label.TextColor3 = Color3.fromRGB(57, 255, 20)
+				label.Font = Enum.Font.GothamBold
+				label.TextSize = 14
+				label.Text = ""
+				label.Visible = false
+				local pad = Instance.new("UIPadding")
+				pad.PaddingLeft = UDim.new(0, 10)
+				pad.PaddingRight = UDim.new(0, 10)
+				pad.Parent = label
+				label.Parent = gui
+				gui.Parent = host()
+				return label
+			end
+			local function fmt(n)
+				if n < 1048576 then return string.format("%.1f KB", n / 1024) end
+				return string.format("%.2f MB", n / 1048576)
+			end
+			local function show(text)
+				local l = ensure()
+				l.Text = text
+				l.Visible = true
+			end
+			local function hideLater(sec)
+				DN.tok = DN.tok + 1
+				local my = DN.tok
+				task.delay(sec, function()
+					if DN.tok == my and label then label.Visible = false end
+				end)
+			end
+			function DN.start(path, bytes)
+				show("Downloading " .. fmt(bytes or 0))
+				hideLater(15)
+			end
+			function DN.progress(bytes)
+				show("Downloading " .. fmt(bytes))
+				hideLater(15)
+			end
+			function DN.finish(path)
+				DN.skipPath = nil
+				show((tostring(path):match("[^/\\]+$") or tostring(path)) .. " download")
+				hideLater(6)
+			end
+			function DN.fail()
+				DN.skipPath = nil
+				if label then label.Visible = false end
+			end
+			return DN
+		end)()
+
+		do
+			local DN = Main.DownloadNote
+			local raw = env.writefile
+			local g = (getgenv and getgenv()) or nil
+			if type(raw) == "function" and not (g and g.__IXWriteWrapped) then
+				local EXT = { rbxmx = true, rbxlx = true, rbxm = true, rbxl = true, lua = true, luau = true, txt = true }
+				local SKIP = { "autoload", "_key", "palette", "options", "settings" }
+				local function wanted(path)
+					local low = tostring(path):lower()
+					local ext = low:match("%.(%w+)$")
+					if not ext or not EXT[ext] then return false end
+					for _, k in ipairs(SKIP) do
+						if low:find(k, 1, true) then return false end
+					end
+					return true
+				end
+				local wrapped = function(path, data, ...)
+					if path == DN.skipPath or not wanted(path) then return raw(path, data, ...) end
+					DN.start(path, type(data) == "string" and #data or 0)
+					local res = table.pack(pcall(raw, path, data, ...))
+					if not res[1] then
+						DN.fail()
+						error(res[2], 0)
+					end
+					DN.finish(path)
+					return table.unpack(res, 2, res.n)
+				end
+				if g then g.writefile = wrapped g.__IXWriteWrapped = true end
+				env.writefile = wrapped
+			end
+		end
+
+		-- repairs a saved .rbxlx / .rbxmx that holds a legacy Id property and its Content twin (what the executor's own saver writes)
+		Main.RepairRbxFile = function(path)
+			local rf, isf, wf = env.readfile or readfile, env.isfile or isfile, env.writefile
+			if not (rf and isf and wf) then return false end
+			local file
+			for _, cand in ipairs({ tostring(path), tostring(path) .. ".rbxlx", tostring(path) .. ".rbxmx" }) do
+				local okI, has = pcall(isf, cand)
+				if okI and has then file = cand break end
+			end
+			if not file then return false end
+			local okR, text = pcall(rf, file)
+			if not okR or type(text) ~= "string" or not text:sub(1, 300):find("<roblox", 1, true) then return false end
+			local TWIN = { SkyboxBackContent = "SkyboxBk", SkyboxDownContent = "SkyboxDn", SkyboxFrontContent = "SkyboxFt", SkyboxLeftContent = "SkyboxLf",
+				SkyboxRightContent = "SkyboxRt", SkyboxUpContent = "SkyboxUp", MeshContent = "MeshId", TextureContent = "TextureID",
+				SunTextureContent = "SunTextureId", MoonTextureContent = "MoonTextureId" }
+			local parts, pos, removed, n = {}, 1, 0, 0
+			while true do
+				local a, b = text:find("<Properties>", pos, true)
+				if not a then break end
+				local c = text:find("</Properties>", b, true)
+				if not c then break end
+				parts[#parts + 1] = text:sub(pos, b)
+				local block = text:sub(b + 1, c - 1)
+				if block:find("Content\"", 1, true) then
+					local have = {}
+					for nm in block:gmatch('name="([%w_]+)"') do have[nm] = true end
+					block = block:gsub('<Content name="([%w_]+)">.-</Content>', function(nm)
+						if #nm <= 7 or nm:sub(-7) ~= "Content" then return nil end
+						local base, legacy = nm:sub(1, -8), TWIN[nm]
+						if (legacy and have[legacy]) or have[base] or have[base .. "Id"] or have[base .. "ID"] then
+							removed = removed + 1
+							return ""
+						end
+						return nil
+					end)
+				end
+				parts[#parts + 1] = block
+				pos = c
+				n = n + 1
+				if n % 3000 == 0 then task.wait() end
+			end
+			if removed == 0 then return false end
+			parts[#parts + 1] = text:sub(pos)
+			wf(file, table.concat(parts))
+			return true, removed
+		end
+
 		env.appendfile = appendfile
 		env.makefolder = makefolder
 		env.listfiles = listfiles
@@ -15930,6 +16087,26 @@ Main = (function()
 						end
 					end
 					cls = cls.Superclass
+				end
+				-- Studio refuses a file that holds a legacy Id property and its modern Content twin with different values
+				-- (SkyboxBk + SkyboxBackContent, MeshId + MeshContent ...). Keep the legacy one, drop the Content twin.
+				do
+					local have = {}
+					for _, q in ipairs(c) do have[q.Name] = true end
+					local twin = { SkyboxBackContent = "SkyboxBk", SkyboxDownContent = "SkyboxDn", SkyboxFrontContent = "SkyboxFt", SkyboxLeftContent = "SkyboxLf",
+						SkyboxRightContent = "SkyboxRt", SkyboxUpContent = "SkyboxUp", MeshContent = "MeshId", TextureContent = "TextureID",
+						SunTextureContent = "SunTextureId", MoonTextureContent = "MoonTextureId" }
+					local kept = {}
+					for _, q in ipairs(c) do
+						local nm, drop = q.Name, false
+						if #nm > 7 and nm:sub(-7) == "Content" then
+							local base = nm:sub(1, -8)
+							local legacy = twin[nm]
+							if (legacy and have[legacy]) or have[base] or have[base .. "Id"] or have[base .. "ID"] then drop = true end
+						end
+						if not drop then kept[#kept + 1] = q end
+					end
+					c = kept
 				end
 				propCache[cn] = c
 				return c
@@ -16163,7 +16340,7 @@ Main = (function()
 					-- parts keep their dimensions under the name Studio reads ("size"), written right after this loop
 					if not (isPart and (p.Name == "Size" or (cn == "Part" and p.Name == "Shape"))) then
 						local s = propFrag(o, p)
-						if s and not (defs and defs[p.Name] == s and not alwaysKeep[p.Name]) then
+						if s and not (p.Name:sub(-7) == "Content" and s:find("><null></null></Content>", 1, true)) and not (defs and defs[p.Name] == s and not alwaysKeep[p.Name]) then
 							out[#out + 1] = s
 						end
 					end
@@ -16209,10 +16386,15 @@ Main = (function()
 			-- output
 			local useAppend = appendfile_ ~= nil
 			local buf, bufLen, started, all = {}, 0, false, {}
+			local written = 0
+			local DNote = Main.DownloadNote
+			if DNote then DNote.skipPath = fullPath DNote.start(fullPath) end
 			local function flush()
 				if #buf == 0 then return end
 				local chunk = table.concat(buf)
 				buf, bufLen = {}, 0
+				written = written + #chunk
+				if DNote then DNote.progress(written) end
 				if not started then
 					writefile_(fullPath, chunk)
 					started = true
@@ -16240,6 +16422,7 @@ Main = (function()
 				if done % 150 == 0 then
 					slice()
 					if options.ProgressCallback then pcall(options.ProgressCallback, done, total) end
+					if DNote then DNote.progress(written + bufLen) end
 				end
 			end
 
@@ -16254,6 +16437,7 @@ Main = (function()
 				writefile_(fullPath, table.concat(buf))
 			end
 			if options.ProgressCallback then pcall(options.ProgressCallback, total, total) end
+			if DNote then DNote.finish(fullPath) end
 			if capped then
 				pcall(function()
 					game:GetService("StarterGui"):SetCore("SendNotification", { Title = "Save Instance", Text = "Stopped adding objects at " .. maxInst .. " (Max instances).", Duration = 6 })
@@ -16261,6 +16445,96 @@ Main = (function()
 			end
 			return fullPath
 		end
+
+		-- ===== Safe mode (fake disconects to download): an on-screen "Disconnected" card while the copy saves =====
+		Main.FakeDisconnect = (function()
+			local F = { depth = 0 }
+			local gui, rendering
+			local function host()
+				local ok, h = pcall(function() return (gethui and gethui()) or game:GetService("CoreGui") end)
+				if ok and h then return h end
+				return game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
+			end
+			function F.show()
+				F.depth = F.depth + 1
+				if gui and gui.Parent then return end
+				gui = Instance.new("ScreenGui")
+				gui.Name = "IXFakeDisconnect"
+				gui.IgnoreGuiInset = true
+				gui.ResetOnSpawn = false
+				gui.DisplayOrder = 2147483600
+				local shade = Instance.new("TextButton")
+				shade.AutoButtonColor = false
+				shade.Text = ""
+				shade.Size = UDim2.new(1, 0, 1, 0)
+				shade.BackgroundColor3 = Color3.new(0, 0, 0)
+				shade.BackgroundTransparency = 0.45
+				shade.BorderSizePixel = 0
+				shade.Parent = gui
+				local box = Instance.new("Frame")
+				box.AnchorPoint = Vector2.new(0.5, 0.5)
+				box.Position = UDim2.new(0.5, 0, 0.5, 0)
+				box.Size = UDim2.new(0, 400, 0, 250)
+				box.BackgroundColor3 = Color3.fromRGB(57, 59, 61)
+				box.BorderSizePixel = 0
+				box.Parent = shade
+				local cap = Instance.new("UISizeConstraint")
+				cap.MaxSize = Vector2.new(400, 250)
+				cap.Parent = box
+				local title = Instance.new("TextLabel")
+				title.BackgroundTransparency = 1
+				title.Position = UDim2.new(0, 0, 0, 10)
+				title.Size = UDim2.new(1, 0, 0, 30)
+				title.Font = Enum.Font.GothamBold
+				title.TextSize = 22
+				title.TextColor3 = Color3.new(1, 1, 1)
+				title.Text = "Disconnected"
+				title.Parent = box
+				local line = Instance.new("Frame")
+				line.Position = UDim2.new(0, 20, 0, 48)
+				line.Size = UDim2.new(1, -40, 0, 1)
+				line.BackgroundColor3 = Color3.fromRGB(190, 190, 190)
+				line.BorderSizePixel = 0
+				line.Parent = box
+				local msg = Instance.new("TextLabel")
+				msg.BackgroundTransparency = 1
+				msg.Position = UDim2.new(0, 20, 0, 58)
+				msg.Size = UDim2.new(1, -40, 0, 140)
+				msg.Font = Enum.Font.Gotham
+				msg.TextSize = 15
+				msg.TextWrapped = true
+				msg.TextColor3 = Color3.fromRGB(215, 215, 215)
+				msg.Text = "You have been kicked by this experience or its moderators. Moderation message:\n\n[INSTANCE X SAFE MODE]\nSaving your copy.. Do NOT leave\n\n(fake disconnect: this card closes by itself when the download is done)"
+				msg.Parent = box
+				F.label = Instance.new("TextLabel")
+				F.label.BackgroundTransparency = 1
+				F.label.Position = UDim2.new(0, 20, 1, -44)
+				F.label.Size = UDim2.new(1, -40, 0, 30)
+				F.label.Font = Enum.Font.GothamBold
+				F.label.TextSize = 15
+				F.label.TextColor3 = Color3.fromRGB(57, 255, 20)
+				F.label.Text = "Saving..."
+				F.label.Parent = box
+				gui.Parent = host()
+				pcall(function()
+					game:GetService("RunService"):Set3dRenderingEnabled(false)
+					rendering = true
+				end)
+			end
+			function F.status(text)
+				if F.label and F.label.Parent then F.label.Text = text end
+			end
+			function F.hide()
+				F.depth = math.max(F.depth - 1, 0)
+				if F.depth > 0 then return end
+				if gui then pcall(function() gui:Destroy() end) gui = nil end
+				if rendering then
+					pcall(function() game:GetService("RunService"):Set3dRenderingEnabled(true) end)
+					rendering = false
+				end
+			end
+			return F
+		end)()
 
 		env.saveinstance = (function()
 			local native = saveinstance or (syn and syn.saveinstance) or (getgenv and getgenv().saveinstance)
@@ -16303,7 +16577,7 @@ Main = (function()
 				return libFn
 			end
 
-			return function(obj, filepath, options)
+			local function realSave(obj, filepath, options)
 				if game:GetService("RunService"):IsStudio() then error("Cannot run in Roblox Studio!") end
 				options = options or {}
 				local function withTarget()
@@ -16349,12 +16623,27 @@ Main = (function()
 						if #ign2 > 0 then o2.IgnoreList = ign2 end
 					end
 					if options.SafeMode ~= false then o2.MaxThreads = math.min(tonumber(o2.MaxThreads) or 3, 3) end
+					-- the executor's SafeMode kicks you off the server and the save never finishes: our Smooth mode is only a gentler pace
+					o2.SafeMode = false
+					o2.FakeDisconnect = nil
 					return o2
+				end
+
+				-- 0. the built-in saver first, the way the mobile version works: the executor's own saver can kick you (its SafeMode) and then
+				-- never finish. It stays below as the fallback.
+				if not options.ForceBuiltin and options.UseNative ~= true and env.builtinsave and API and API.Classes then
+					local okB, resB = pcall(env.builtinsave, obj, filepath, options)
+					if okB then
+						notify("Saved: " .. tostring(resB))
+						return resB
+					end
+					warn("[Instance X] built-in saver failed (" .. tostring(resB) .. "), trying the executor's saver")
 				end
 
 				-- 1. the executor's own saveinstance (whole place only)
 				if type(native) == "function" and obj == game and not options.ForceBuiltin then
-					if pcall(native, withTarget()) or pcall(native, obj, filepath, options) then
+					if pcall(native, withTarget()) or pcall(native, obj, filepath, withTarget()) then
+						pcall(Main.RepairRbxFile, filepath)
 						notify("Saved: " .. tostring(filepath))
 						return filepath
 					end
@@ -16365,6 +16654,7 @@ Main = (function()
 				if lib then
 					local ok, err = pcall(lib, withTarget())
 					if ok then
+						pcall(Main.RepairRbxFile, filepath)
 						notify("Saved: " .. tostring(filepath))
 						return filepath
 					end
@@ -16375,6 +16665,22 @@ Main = (function()
 				local saved = env.builtinsave(obj, filepath, options)
 				notify("Saved: " .. tostring(saved))
 				return saved
+			end
+			return function(obj, filepath, options)
+				options = options or {}
+				if options.FakeDisconnect ~= true then return realSave(obj, filepath, options) end
+				local FD = Main.FakeDisconnect
+				FD.show()
+				local userCb = options.ProgressCallback
+				options.ProgressCallback = function(d, t)
+					FD.status(string.format("Saving %s / %s", tostring(d), tostring(t)))
+					if userCb then pcall(userCb, d, t) end
+				end
+				local okS, resS = pcall(realSave, obj, filepath, options)
+				options.ProgressCallback = userCb
+				FD.hide()
+				if not okS then error(resS, 0) end
+				return resS
 			end
 		end)()
 
@@ -18264,8 +18570,8 @@ Main = (function()
 			return {win=win,title=title,outline=outline,btn=btn,sel=sel,green=green,text=text,sub=sub,row1=row1,row2=row2,code=code,danger=danger}
 		end
 		Main.Presets = {
-			{"Cobalt", pal(C3(15,15,15),C3(24,24,24),C3(34,34,34),C3(40,40,40),C3(55,55,55),C3(52,199,89),C3(255,255,255),C3(160,160,160),C3(20,20,20),C3(17,17,17),C3(9,9,9),C3(210,70,70))},
 			{"Dex Dark", pal(C3(45,45,45),C3(52,52,52),C3(33,33,33),C3(60,60,60),C3(11,90,175),C3(40,120,70),C3(255,255,255),C3(185,185,185),C3(50,50,50),C3(46,46,46),C3(38,38,38),C3(135,50,50))},
+			{"Cobalt", pal(C3(15,15,15),C3(24,24,24),C3(34,34,34),C3(40,40,40),C3(55,55,55),C3(52,199,89),C3(255,255,255),C3(160,160,160),C3(20,20,20),C3(17,17,17),C3(9,9,9),C3(210,70,70))},
 			{"Midnight", pal(C3(18,22,38),C3(26,32,56),C3(60,72,110),C3(40,50,82),C3(70,110,230),C3(40,130,100),C3(235,240,255),C3(150,160,190),C3(24,30,50),C3(20,26,44),C3(12,15,28),C3(160,60,70))},
 			{"Light", pal(C3(235,235,238),C3(212,214,222),C3(170,172,182),C3(205,208,218),C3(50,120,220),C3(50,150,90),C3(25,25,30),C3(90,90,100),C3(246,246,248),C3(238,238,242),C3(255,255,255),C3(200,70,70))},
 			{"Purple", pal(C3(32,24,46),C3(46,34,68),C3(98,78,140),C3(66,50,96),C3(140,80,230),C3(60,140,110),C3(250,240,255),C3(185,170,210),C3(40,30,58),C3(35,26,52),C3(24,18,36),C3(170,60,90))},
@@ -18580,7 +18886,7 @@ Main = (function()
 		local g = (getgenv or function() return _G end)()
 		local R = g.__RPP
 		if R and R.RecGui and R.RecGui.Parent then roots[#roots + 1] = R.RecGui end
-		for _, w in ipairs({Main.RecorderWin, Main.CopyWin, Main.ToolWin, Main.SpyWin, Main.SpyCodeWin, SaveInstance and SaveInstance.Window}) do
+		for _, w in ipairs({Main.RecorderWin, Main.CopyWin, Main.ToolWin, SaveInstance and SaveInstance.Window}) do
 			pcall(function()
 				local c = w and w.GuiElems and w.GuiElems.Content
 				if c then roots[#roots + 1] = c end
@@ -18798,8 +19104,8 @@ Main = (function()
 			Main.RecorderWin = makeWin("Recorder ++", 300, 360)
 			Main.CopyWin = makeWin("Copy", 430, 340)
 			Main.ToolWin = makeWin("Tool Copy", 420, 340)
-			Main.SpyWin = makeWin("Remote Spy", 640, 470)
-			Main.SpyCodeWin = makeWin("Remote Spy - Code", 460, 320)
+			Main.SpyWin = makeWin("Remote Spy", 580, 330)
+			Main.SpyCodeWin = makeWin("Remote Spy - Code", 420, 300)
 		end
 
 		if env.readfile and listfiles then
@@ -18841,7 +19147,7 @@ Main = (function()
 		genv.__RPP = {
 			Main = Main, Lib = Lib, Explorer = Explorer, Properties = Properties, ModelViewer = ModelViewer, ScriptViewer = ScriptViewer, Console = Console,
 			RecorderWin = Main.RecorderWin, CopyWin = Main.CopyWin, ToolWin = Main.ToolWin, SpyWin = Main.SpyWin, SpyCodeWin = Main.SpyCodeWin,
-			SpyAuto = Main.Options.SpyAuto == true,
+			SpyAuto = Main.Options.SpyAuto == true, MiscIcons = Main.MiscIcons,
 			GetTheme = function() return Settings.Theme end, API = API, RMD = RMD,
 			GetSelection = function()
 				local r = {}
@@ -19032,10 +19338,10 @@ local uniqueOnly = true
 local detailedMode = false
 local QUALITY = "Medium"
 local currentTab = "Anim"
-local seenKeys = { Anim = {}, VFX = {}, SFX = {}, OBJ = {}, Search = {} }
-local queues = { Anim = {}, VFX = {}, SFX = {}, OBJ = {}, Search = {} }
+local seenKeys = { Anim = {}, VFX = {}, SFX = {}, OBJ = {}, Model = {}, Search = {} }
+local queues = { Anim = {}, VFX = {}, SFX = {}, OBJ = {}, Model = {}, Search = {} }
 local counter = 0
-local exportLog = { Anim = {}, VFX = {}, SFX = {}, OBJ = {}, Search = {} }
+local exportLog = { Anim = {}, VFX = {}, SFX = {}, OBJ = {}, Model = {}, Search = {} }
 local ownTracks = setmetatable({}, { __mode = "k" })
 local MAX_EXPORT = 2000
 
@@ -22873,7 +23179,7 @@ tabLayout.VerticalAlignment = Enum.VerticalAlignment.Center
 tabLayout.Parent = tabBar
 
 local TAB_DEFS = {
-	{ "Anim", "Animations" }, { "Movement", "Movement" }, { "VFX", "VFX" }, { "SFX", "SFX" }, { "OBJ", "OBJ" }, { "Search", "Search" }, { "Explorer", "Explorer" }, { "Saved", "Saved" }, { "NPC", "NPC Hit" }, { "Design", "Design Script" },
+	{ "Anim", "Animations" }, { "Movement", "Movement" }, { "VFX", "VFX" }, { "SFX", "SFX" }, { "OBJ", "OBJ" }, { "Model", "Model" }, { "Search", "Search" }, { "Explorer", "Explorer" }, { "Saved", "Saved" }, { "NPC", "NPC Hit" }, { "Design", "Design Script" },
 	{ "Filters", "Filters" }, { "Settings", "Settings" }, { "Console", "Console" },
 }
 local tabButtons, tabNames = {}, {}
@@ -22939,7 +23245,7 @@ local function newList(parent, position, size)
 end
 
 local function updateTabText(kind)
-	if tabNames[kind] and (kind == "Anim" or kind == "VFX" or kind == "SFX" or kind == "OBJ") then
+	if tabNames[kind] and (kind == "Anim" or kind == "VFX" or kind == "SFX" or kind == "OBJ" or kind == "Model") then
 		local n = #queues[kind]
 		tabButtons[kind].Text = n > 0 and string.format("%s (%d)", tabNames[kind], n) or tabNames[kind]
 	end
@@ -22948,13 +23254,22 @@ end
 local refreshAll
 local searchBoxes, searchOf = {}, setmetatable({}, { __mode = "k" })
 
+local filterTok = {}
 local function applyFilter(kind)
 	local box = searchBoxes[kind]
 	if not box then return end
-	local f = box.Text:lower()
-	for _, row in ipairs(queues[kind]) do
-		row.Visible = f == "" or (searchOf[row] or ""):find(f, 1, true) ~= nil
-	end
+	filterTok[kind] = (filterTok[kind] or 0) + 1
+	local my = filterTok[kind]
+	task.delay(0.25, function()
+		if filterTok[kind] ~= my then return end
+		local f = box.Text:lower()
+		for i, row in ipairs(queues[kind]) do
+			if filterTok[kind] ~= my then return end
+			local v = f == "" or (searchOf[row] or ""):find(f, 1, true) ~= nil
+			if row.Visible ~= v then row.Visible = v end
+			if i % 150 == 0 then task.wait() end
+		end
+	end)
 end
 
 local pauseButtons = {}
@@ -22964,6 +23279,7 @@ local function clearKind(kind)
 	table.clear(seenKeys[kind])
 	table.clear(exportLog[kind])
 	if kind == "Anim" then table.clear(entriesById) end
+	if kind == "Model" and X.modelItems then table.clear(X.modelItems) end
 	updateTabText(kind)
 end
 
@@ -23076,7 +23392,7 @@ local function makeLogPage(kind)
 		end
 	end
 
-	local hasDL = kind == "VFX" or kind == "SFX" or kind == "OBJ"
+	local hasDL = kind == "VFX" or kind == "SFX" or kind == "OBJ" or kind == "Model"
 	if hasDL then
 		for i, d in ipairs({ { "Download picked (search)", true }, { "Download all", false } }) do
 			local b = K.newButton(page, d[1], C.btn)
@@ -23087,7 +23403,9 @@ local function makeLogPage(kind)
 			lim.MaxTextSize = 15
 			lim.MinTextSize = 9
 			lim.Parent = b
-			b.MouseButton1Click:Connect(function() X.downloadKind(kind, d[2], b) end)
+			b.MouseButton1Click:Connect(function()
+				if kind == "Model" then X.downloadModels(d[2], b) else X.downloadKind(kind, d[2], b) end
+			end)
 		end
 	end
 
@@ -23097,6 +23415,7 @@ makeLogPage("Anim")
 makeLogPage("VFX")
 makeLogPage("SFX")
 makeLogPage("OBJ")
+makeLogPage("Model")
 
 do
 	local page = newPage("Filters")
@@ -23151,7 +23470,7 @@ do
 	end
 	X.sKind = "Anim"
 	X.kindBtns = {}
-	for _, kn in ipairs({ "Anim", "VFX", "SFX" }) do
+	for _, kn in ipairs({ "Anim", "VFX", "SFX", "OBJ", "Model" }) do
 		local kb = K.newButton(chipBar, kn, C.btn)
 		kb.Size = UDim2.new(0, #kn * 9 + 26, 0, 26)
 		kb.TextSize = 14
@@ -23184,7 +23503,7 @@ do
 	end)
 	paintCats()
 	local info = Instance.new("TextLabel")
-	info.Position = UDim2.new(0, 4, 0, 66)
+	info.Position = UDim2.new(0, 4, 0, 96)
 	info.Size = UDim2.new(1, -8, 0, 20)
 	info.BackgroundTransparency = 1
 	info.TextColor3 = C.sub
@@ -23195,7 +23514,22 @@ do
 	info.Text = "Press Scan game to list every animation in this game."
 	info.Parent = page
 	X.sInfo = info
-	lists.Search = newList(page, UDim2.new(0, 0, 0, 90), UDim2.new(1, 0, 1, -90))
+	do
+		local defs = { { "Download shown", "shown" }, { "Download selected", "selected" }, { "Download all", "all" } }
+		for i, dd in ipairs(defs) do
+			local b = K.newButton(page, dd[1], i == 3 and C.sel or C.btn)
+			b.Size = UDim2.new(1 / 3, -3, 0, 28)
+			b.Position = UDim2.new((i - 1) / 3, (i - 1) * 2, 0, 64)
+			b.TextScaled = true
+			local lim = Instance.new("UITextSizeConstraint")
+			lim.MaxTextSize = 15
+			lim.MinTextSize = 9
+			lim.Parent = b
+			if dd[2] == "selected" then X.sSelBtn = b end
+			b.MouseButton1Click:Connect(function() X.sDownload(dd[2], b) end)
+		end
+	end
+	lists.Search = newList(page, UDim2.new(0, 0, 0, 120), UDim2.new(1, 0, 1, -120))
 
 	X.sTok = 0
 	box:GetPropertyChangedSignal("Text"):Connect(function()
@@ -23290,7 +23624,7 @@ local lastLogTab = "Anim"
 local function setTab(name)
 	if not pages[name] then name = "Anim" end
 	currentTab = name
-	if name == "Anim" or name == "VFX" or name == "SFX" or name == "OBJ" then lastLogTab = name end
+	if name == "Anim" or name == "VFX" or name == "SFX" or name == "OBJ" or name == "Model" then lastLogTab = name end
 	for n, p in pairs(pages) do p.Visible = (n == name) end
 	for n, b in pairs(tabButtons) do
 		K.paint(b, n == name and C.btn or C.title)
@@ -24640,9 +24974,13 @@ local function addEntry(kind, key, title, detail, copyText, actions, titleColor)
 		table.remove(q, 1):Destroy()
 	end
 	updateTabText(kind)
-	applyFilter(kind)
+	do
+		local bx = searchBoxes[kind]
+		if bx and bx.Text ~= "" then row.Visible = (searchOf[row] or ""):find(bx.Text:lower(), 1, true) ~= nil end
+	end
 
 		return {
+		row = row,
 		setExtra = function(extra) if label.Parent then render(extra) end end,
 		setBadge = function(b) if label.Parent and b ~= badge then badge = b render(lastExtra) end end,
 	}
@@ -25594,7 +25932,7 @@ do
 	end
 end
 -- tab icons
-for name, key in pairs({ Anim = "anim", VFX = "vfx", SFX = "sfx", OBJ = "obj", Search = "search", Saved = "saved", NPC = "npc", Design = "design", Filters = "filters", Settings = "settings", Console = "console", Explorer = "explorer" }) do
+for name, key in pairs({ Anim = "anim", VFX = "vfx", SFX = "sfx", OBJ = "obj", Model = "obj", Search = "search", Saved = "saved", NPC = "npc", Design = "design", Filters = "filters", Settings = "settings", Console = "console", Explorer = "explorer" }) do
 	if tabButtons[name] then X.addIcon(tabButtons[name], key, 14) end
 end
 
@@ -27991,6 +28329,7 @@ local function watchAnimator(animator)
 	watched[animator] = seen
 	local function onPlayed(track)
 		if not Run.alive then return end
+		X.animStamp = os.clock()
 		blockIfNeeded(track)
 		if seen[track] then return end
 		seen[track] = true
@@ -28020,6 +28359,7 @@ table.insert(Run.conns, RunService.Heartbeat:Connect(function(dt)
 					blockIfNeeded(track)
 					if not seen[track] and not paused then
 						seen[track] = true
+						X.animStamp = os.clock()
 						X.timed("anim", logAnim, animator, track)
 					elseif not seen[track] then
 						seen[track] = true
@@ -28342,6 +28682,149 @@ function X.watchObj(d)
 	end)
 end
 
+-- ===== Model tab: every model / mesh / part / union that shows up while an animation plays =====
+X.modelItems = {}
+X.modelOn = true
+
+function X.modelDownload(insts, label, btn)
+	local R = (getgenv and getgenv() or _G).__RPP
+	local save = R and R.Main and R.Main.saveinstance
+	if not save then
+		out("Model download needs the Instance X saver (still loading?).")
+		return btn and K.flash(btn, "No saver")
+	end
+	if not writefile then
+		out("This executor cannot write files.")
+		return btn and K.flash(btn, "No file")
+	end
+	local target, capped = nil, false
+	if #insts == 1 then
+		target = insts[1]
+	else
+		target = Instance.new("Folder")
+		target.Name = "InstanceX_Models"
+		local n = 0
+		for _, it in ipairs(insts) do
+			if n >= 300 then capped = true break end
+			local okC, cl = pcall(function()
+				local was = it.Archivable
+				it.Archivable = true
+				local c = it:Clone()
+				it.Archivable = was
+				return c
+			end)
+			if okC and cl then cl.Parent = target n += 1 end
+		end
+		if n == 0 then
+			out("Nothing to download (those objects are gone from the game).")
+			return btn and K.flash(btn, "Empty")
+		end
+	end
+	local safe = tostring(label):gsub("[^%w_%-]", "_"):sub(1, 40)
+	pcall(function() if makefolder and isfolder and not isfolder("InstanceX") then makefolder("InstanceX") end end)
+	local name = "InstanceX/Model_" .. safe .. "_" .. os.date("%H-%M-%S")
+	if btn then K.flash(btn, "Saving...") end
+	task.spawn(function()
+		local ok, res = pcall(save, target, name, { ForceBuiltin = true, Decompile = false, IgnoreDefaultProps = true, RemovePlayerCharacters = false, SafeMode = true })
+		if #insts > 1 then pcall(function() target:Destroy() end) end
+		out(ok and ("Saved " .. tostring(res or name) .. (capped and " (first 300 objects)" or "")) or ("Could not save: " .. tostring(res)))
+		if btn then K.flash(btn, ok and "Saved" or "Fail") end
+	end)
+end
+
+function X.downloadModels(pickedOnly, btn)
+	local f = ""
+	if pickedOnly then
+		f = (searchBoxes.Model and searchBoxes.Model.Text or ""):lower()
+		if f == "" then
+			out("Type something in the Model search box first. Picked = every model that matches your search.")
+			return K.flash(btn, "Search first")
+		end
+	end
+	local insts = {}
+	for _, it in pairs(X.modelItems) do
+		if f == "" or it.hay:find(f, 1, true) then insts[#insts + 1] = it.inst end
+	end
+	if #insts == 0 then
+		out("No model logged" .. (pickedOnly and " matches that search." or " yet."))
+		return K.flash(btn, "None")
+	end
+	X.modelDownload(insts, pickedOnly and ("picked_" .. f) or "all", btn)
+end
+
+function X.watchModel(d)
+	if not Run.alive or paused or not d.Parent then return end
+	if os.clock() - (X.animStamp or -100) > 6 then return end
+	if d:GetAttribute("_LoggerClone") or d:GetAttribute("_Replay") then return end
+	local now = os.clock()
+	if now - (X.modelT or 0) > 1 then X.modelT, X.modelN = now, 0 end
+	X.modelN += 1
+	if X.modelN > 120 then return end
+	local isGroup = d:IsA("Model") or d:IsA("Tool") or d:IsA("Accoutrement")
+	if not isGroup then
+		-- a loose part: when it sits inside a model, that model logs it
+		local anc = d.Parent
+		while anc and anc ~= workspace do
+			if anc:IsA("Model") or anc:IsA("Tool") or anc:IsA("Accoutrement") then return end
+			anc = anc.Parent
+		end
+	elseif d:IsA("Model") then
+		if Players:GetPlayerFromCharacter(d) then return end
+		local up = d:FindFirstAncestorOfClass("Model")
+		if up and Players:GetPlayerFromCharacter(up) then return end
+	end
+	task.wait(0.35)
+	if not Run.alive then return end
+	local target = d
+	if not d.Parent then
+		local okC, cl = pcall(function()
+			local was = d.Archivable
+			d.Archivable = true
+			local c = d:Clone()
+			d.Archivable = was
+			return c
+		end)
+		if not okC or not cl then return end
+		target = cl
+	end
+	local parts, seenMesh, meshList = 0, {}, {}
+	local list = target:IsA("BasePart") and { target } or target:GetDescendants()
+	for i, x in ipairs(list) do
+		if i > 1500 then break end
+		if x:IsA("BasePart") then parts += 1 end
+		local id
+		if x:IsA("MeshPart") or x:IsA("SpecialMesh") or x:IsA("FileMesh") then
+			local okM, v = pcall(function() return x.MeshId end)
+			if okM then id = v end
+		end
+		if id and id ~= "" and not seenMesh[id] and #meshList < 6 then
+			seenMesh[id] = true
+			meshList[#meshList + 1] = id
+		end
+	end
+	if parts == 0 then return end
+	local sizeTxt = ""
+	pcall(function()
+		local sz = target:IsA("BasePart") and target.Size or target:GetExtentsSize()
+		sizeTxt = string.format(", size %.1f x %.1f x %.1f", sz.X, sz.Y, sz.Z)
+	end)
+	local cls = d.ClassName
+	local label = (isGroup and cls or ("3D " .. cls)) .. ": " .. d.Name
+	local okP, path = pcall(K.shortPath, d)
+	path = okP and path or d.Name
+	local detail = string.format("%s\n%d part(s), %s%s", path, parts, cls, sizeTxt)
+	if #meshList > 0 then detail ..= "\nMesh: " .. table.concat(meshList, ", ") end
+	local key = "model|" .. cls .. "|" .. d.Name .. "|" .. parts .. "|" .. (meshList[1] or "")
+	X.modelItems[key] = { inst = target, name = d.Name, hay = (label .. " " .. detail):lower() }
+	local actions = {
+		act("Download", function(btn) X.modelDownload({ target }, d.Name, btn) end, C.green, 1, 1.4),
+		copyAct("Path", function() return path end, "the path", 1),
+		copyAct("Name", function() return d.Name end, "the name", 1),
+	}
+	if meshList[1] then actions[#actions + 1] = copyAct("Mesh ID", function() return meshList[1] end, "the mesh id", 2) end
+	addEntry("Model", key, label, detail, d.Name, actions, Color3.fromRGB(235, 165, 70))
+end
+
 X.OBJ_COLOR = Color3.fromRGB(235, 165, 70)
 
 function X.logObj(d)
@@ -28589,7 +29072,7 @@ local function hookSound(s, fromAdded)
 	if fromAdded and s.Playing then task.defer(onPlay) end
 end
 
-X.PAGE = 60
+X.PAGE = 30
 
 X.keyNote = function(id)
 	local list = X.markers[id]
@@ -28933,6 +29416,7 @@ function X.addRow(e)
 	local detail = id .. "\n" .. e.path
 	if #e.alt > 0 then detail = detail .. "\nAlso named: " .. table.concat(e.alt, ", ") end
 	local ent = addEntry("Search", id, e.name, detail, id, X.searchActions(e), C.anim)
+	X.sKeyRow(ent, e)
 	if ent then
 		entriesById[id] = entriesById[id] or {}
 		table.insert(entriesById[id], ent)
@@ -29008,7 +29492,110 @@ function X.addFxRow(e)
 			X.vfxEd.fromEvents({ x })
 		end, C.sel, 2) or nil,
 	}
-	addEntry("Search", "fx|" .. e.key, title, detail, e.id, actions, isV and C.vfx or C.sfx)
+	local ent = addEntry("Search", "fx|" .. e.key, title, detail, e.id, actions, isV and C.vfx or C.sfx)
+	X.sKeyRow(ent, e)
+end
+
+function X.addObjRow(e)
+	local isM = e.kind == "Model"
+	local title = e.class .. ": " .. e.name
+	local detail = e.path .. "\n" .. ((e.id ~= "" and e.id) or (isM and "(model)" or "(no mesh id)")) .. ((e.count or 1) > 1 and ("\nFound " .. e.count .. " times in the game") or "")
+	local actions = {
+		act("Download", function(btn) X.modelDownload({ e.inst }, e.name, btn) end, C.green, 1, 1.4),
+		copyAct("Path", function() return e.path end, "the path", 1),
+		copyAct("Name", function() return e.name end, "the name", 1),
+	}
+	if e.id ~= "" then actions[#actions + 1] = copyAct("Mesh ID", function() return e.id end, "the mesh id", 2) end
+	local ent = addEntry("Search", "obj|" .. e.key, title, detail, e.id ~= "" and e.id or e.name, actions, Color3.fromRGB(235, 165, 70))
+	X.sKeyRow(ent, e)
+end
+
+-- tap a search row to pick it, tap again to drop it; "Download selected" saves what is picked
+X.sSel = {}
+X.rowE = setmetatable({}, { __mode = "k" })
+function X.sCount()
+	local n = 0
+	for _ in pairs(X.sSel) do n += 1 end
+	if X.sSelBtn then X.sSelBtn.Text = n > 0 and ("Download selected (" .. n .. ")") or "Download selected" end
+end
+function X.sKeyRow(ent, e)
+	local row = ent and ent.row
+	if not row then return end
+	X.rowE[row] = e
+	if X.sSel[e] then row.BackgroundColor3 = C.sel end
+	local lbl = row:FindFirstChildOfClass("TextButton")
+	if not lbl then return end
+	lbl.MouseButton1Click:Connect(function()
+		X.sSel[e] = (not X.sSel[e]) or nil
+		for _, r in ipairs(queues.Search) do
+			local ee = X.rowE[r]
+			if ee then r.BackgroundColor3 = X.sSel[ee] and C.sel or rowBase[r] end
+		end
+		X.sCount()
+	end)
+end
+
+function X.dbFor(kind)
+	if kind == "VFX" then return X.dbV or {} end
+	if kind == "SFX" then return X.dbS or {} end
+	if kind == "OBJ" then return X.dbO or {} end
+	if kind == "Model" then return X.dbM or {} end
+	return X.db or {}
+end
+
+function X.kindWord(kind)
+	if kind == "Anim" then return "animations" end
+	if kind == "OBJ" then return "objects" end
+	if kind == "Model" then return "models" end
+	return kind .. " effects"
+end
+
+-- download what is shown, what is picked, or everything of this kind (straight from the scan, nothing has to be drawn first)
+function X.sDownload(mode, btn)
+	if not writefile then
+		out("This executor cannot write files.")
+		return K.flash(btn, "No file")
+	end
+	if not X.db then
+		out("Press Scan game first.")
+		return K.flash(btn, "Scan first")
+	end
+	local kind = X.sKind
+	local list = {}
+	if mode == "all" then
+		list = X.dbFor(kind)
+	elseif mode == "shown" then
+		list = X.matches or {}
+	else
+		for _, e in ipairs(X.dbFor(kind)) do
+			if X.sSel[e] then list[#list + 1] = e end
+		end
+	end
+	if #list == 0 then
+		out(mode == "selected" and "Tap rows to pick them first." or "Nothing to download.")
+		return K.flash(btn, "None")
+	end
+	local lines = { string.format("-- Instance X search %s (%s), place %s, %s, %d entries", kind, mode, tostring(game.PlaceId), os.date("%Y-%m-%d %H:%M:%S"), #list), "" }
+	for i, e in ipairs(list) do
+		lines[#lines + 1] = string.format("[%d] %s%s\n%s\n%s\n", i, (kind ~= "Anim") and (tostring(e.class) .. ": ") or "", tostring(e.name), tostring(e.id or ""), tostring(e.path or ""))
+	end
+	pcall(function() if makefolder and isfolder and not isfolder("InstanceX") then makefolder("InstanceX") end end)
+	local name = "InstanceX/Search_" .. kind .. "_" .. mode .. "_" .. tostring(game.PlaceId) .. "_" .. os.date("%H-%M-%S") .. ".txt"
+	local ok, err = pcall(writefile, name, Clip.stamp(table.concat(lines, "\n")))
+	if ok then
+		out(string.format("Saved %d %s entries to workspace/%s", #list, kind, name))
+		K.flash(btn, "Saved")
+	else
+		out("Could not save: " .. tostring(err))
+		return K.flash(btn, "Fail")
+	end
+	if kind == "OBJ" or kind == "Model" then
+		local insts = {}
+		for _, e in ipairs(list) do
+			if e.inst and e.inst.Parent then insts[#insts + 1] = e.inst end
+		end
+		if #insts > 0 then X.modelDownload(insts, "search_" .. kind .. "_" .. mode, nil) end
+	end
 end
 
 function X.more()
@@ -29016,7 +29603,7 @@ function X.more()
 	local old = list:FindFirstChild("MoreBtn")
 	if old then old:Destroy() end
 	local to = math.min(X.shown + X.PAGE, #X.matches)
-		local adder = X.sKind == "Anim" and X.addRow or X.addFxRow
+		local adder = X.sKind == "Anim" and X.addRow or ((X.sKind == "OBJ" or X.sKind == "Model") and X.addObjRow or X.addFxRow)
 	local firstNew = X.shown + 1
 	for i = X.shown + 1, to do adder(X.matches[i]) end
 	if X.sKind == "Anim" and to >= firstNew then
@@ -29041,8 +29628,8 @@ function X.more()
 		end)
 	end
 	X.shown = to
-	local total = X.sKind == "VFX" and #(X.dbV or {}) or (X.sKind == "SFX" and #(X.dbS or {}) or #X.db)
-	X.sInfo.Text = string.format("%d of %d %s match%s - showing %d", #X.matches, total, X.sKind == "Anim" and "animations" or (X.sKind .. " effects"),
+	local total = #X.dbFor(X.sKind)
+	X.sInfo.Text = string.format("%d of %d %s match%s - showing %d", #X.matches, total, X.kindWord(X.sKind),
 		(X.sKind == "Anim" and X.cat ~= "All") and (" (" .. X.cat .. ")") or "", X.shown)
 	if X.shown < #X.matches then
 		local b = K.newButton(list, string.format("Show more (%d left)", #X.matches - X.shown), C.btn)
@@ -29061,8 +29648,14 @@ function X.render()
 	local tokens = {}
 	for w in X.sBox.Text:lower():gmatch("%S+") do tokens[#tokens + 1] = w end
 	local matches = {}
-	local src = X.sKind == "VFX" and (X.dbV or {}) or (X.sKind == "SFX" and (X.dbS or {}) or X.db)
-	for _, e in ipairs(src) do
+	local src = X.dbFor(X.sKind)
+	X.rTok = (X.rTok or 0) + 1
+	local rmy = X.rTok
+	for i, e in ipairs(src) do
+		if i % 4000 == 0 then
+			task.wait()
+			if X.rTok ~= rmy then return end
+		end
 		local ok = true
 		for _, t in ipairs(tokens) do
 			if not e.hay:find(t, 1, true) then
@@ -29089,6 +29682,7 @@ function X.scan()
 	X.sInfo.Text = "Scanning the whole game for animations..."
 	local db, byId, count = {}, {}, 0
 	local dbV, dbS, byV, byS = {}, {}, {}, {}
+	local dbO, dbM, byO, byM = {}, {}, {}, {}
 	local prefV, prefS, seenI = {}, {}, {}
 	local CAP = 200000
 	local FXC = { ParticleEmitter = true, Beam = true, Trail = true, Fire = true, Smoke = true, Sparkles = true,
@@ -29116,6 +29710,37 @@ function X.scan()
 		e = { key = key, kind = "VFX", class = d.ClassName, name = d.Name, id = tex, path = d:GetFullName(), inst = d, count = 1 }
 		byV[key] = e
 		dbV[#dbV + 1] = e
+	end
+	local OBJC = { MeshPart = true, UnionOperation = true, Part = true, WedgePart = true, CornerWedgePart = true, TrussPart = true, SpawnLocation = true }
+	local MODC = { Model = true, Tool = true, Accoutrement = true, Accessory = true }
+	local function addObj(d)
+		if #dbO >= CAP then return end
+		local mesh, tex = "", ""
+		if d.ClassName == "MeshPart" then
+			mesh, tex = tostring(d.MeshId), tostring(d.TextureID)
+		end
+		local sz = d.Size
+		local key = d.ClassName .. "|" .. d.Name .. "|" .. mesh .. "|" .. tex .. "|" .. string.format("%.1f,%.1f,%.1f", sz.X, sz.Y, sz.Z)
+		local e = byO[key]
+		if e then
+			e.count += 1
+			return
+		end
+		e = { key = key, kind = "OBJ", class = d.ClassName, name = d.Name, id = mesh, path = d:GetFullName(), inst = d, count = 1 }
+		byO[key] = e
+		dbO[#dbO + 1] = e
+	end
+	local function addModel(d)
+		if #dbM >= CAP then return end
+		local key = d.ClassName .. "|" .. d.Name .. "|" .. #d:GetChildren()
+		local e = byM[key]
+		if e then
+			e.count += 1
+			return
+		end
+		e = { key = key, kind = "Model", class = d.ClassName, name = d.Name, id = "", path = d:GetFullName(), inst = d, count = 1 }
+		byM[key] = e
+		dbM[#dbM + 1] = e
 	end
 	local function addSnd(d)
 		local id = d.SoundId
@@ -29174,6 +29799,16 @@ function X.scan()
 					seenI[d] = true
 					pcall(addSnd, d)
 				end
+			elseif OBJC[cn] then
+				if not seenI[d] then
+					seenI[d] = true
+					pcall(addObj, d)
+				end
+			elseif MODC[cn] then
+				if not seenI[d] then
+					seenI[d] = true
+					pcall(addModel, d)
+				end
 			elseif cn == "StringValue" or cn == "NumberValue" or cn == "IntValue" then
 				pcall(function()
 					local path = d:GetFullName()
@@ -29228,7 +29863,7 @@ function X.scan()
 			e.hay = (e.name .. " " .. e.path .. " " .. e.id .. " " .. table.concat(e.alt, " ")):lower()
 		end
 		table.sort(db, function(a, b) return a.name:lower() < b.name:lower() end)
-		for _, list in ipairs({ dbV, dbS }) do
+		for _, list in ipairs({ dbV, dbS, dbO, dbM }) do
 			for _, e in ipairs(list) do e.hay = (e.name .. " " .. e.class .. " " .. e.id .. " " .. e.path):lower() end
 			table.sort(list, function(a, b) return a.name:lower() < b.name:lower() end)
 		end
@@ -29240,6 +29875,9 @@ function X.scan()
 		return
 	end
 	X.db, X.dbV, X.dbS = db, dbV, dbS
+	X.dbO, X.dbM = dbO, dbM
+	X.sSel = {}
+	X.sCount()
 	X.render()
 end
 
@@ -38279,6 +38917,9 @@ local worldList, soundList = workspace:GetDescendants(), SoundService:GetDescend
 
 table.insert(Run.conns, workspace.DescendantAdded:Connect(function(d)
 	if not Run.alive then return end
+	if X.modelOn ~= false and (d:IsA("Model") or d:IsA("Tool") or d:IsA("Accoutrement") or d:IsA("BasePart")) then
+		task.defer(X.timed, "model", X.watchModel, d)
+	end
 	if d:IsA("Animator") then
 		if not d:GetAttribute("_LoggerClone") then watchAnimator(d) end
 	elseif d:IsA("Sound") then
@@ -47727,14 +48368,13 @@ S.full = true
 S.noteUntil = 0
 S.gseq = 0
 
-local MAXLOGS, MAXPER, CARDS, LEFTW, ACTH = 300, 60, 40, 190, 66
+local MAXLOGS, MAXPER, CARDS, LEFTW = 300, 60, 40, 150
+local ROWH, BARH, TOPH, STATH, ACTH = 20, 22, 45, 16, 24
 local FONT, FONTB, MONO = Enum.Font.SourceSans, Enum.Font.SourceSansBold, Enum.Font.Code
 local LEFT, RIGHT = Enum.TextXAlignment.Left, Enum.TextXAlignment.Right
 
-local function round(o, r)
-	new("UICorner", { CornerRadius = UDim.new(0, r or 6) }, o)
-	return o
-end
+-- flat like the Explorer: no rounded corners anywhere in the spy
+local function round(o) return o end
 local function stroke(o, col)
 	return new("UIStroke", { Color = col or T.line, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, o)
 end
@@ -47743,22 +48383,46 @@ end
 for _, c in ipairs(content:GetChildren()) do c:Destroy() end
 for _, c in ipairs(ccontent:GetChildren()) do c:Destroy() end
 
-local top = new("Frame", { Size = UDim2.new(1, 0, 0, 68), BackgroundTransparency = 1 }, content)
-local tabsFrame = round(new("Frame", { Position = UDim2.new(0, 4, 0, 4), Size = UDim2.new(0, LEFTW - 4, 0, 28), BackgroundColor3 = T.back, BorderSizePixel = 0 }, top), 6)
-local searchBox = round(new("TextBox", {
-	Position = UDim2.new(0, LEFTW + 6, 0, 4), Size = UDim2.new(1, -(LEFTW + 10), 0, 28), BackgroundColor3 = T.back, BorderSizePixel = 0,
-	TextColor3 = T.text, PlaceholderText = "Search remote, method or arguments", PlaceholderColor3 = T.sub, Font = FONT, TextSize = 15,
-	ClearTextOnFocus = false, TextXAlignment = LEFT, Text = "",
-}, top), 6)
-new("UIPadding", { PaddingLeft = UDim.new(0, 10) }, searchBox)
-local toolRow = new("Frame", { Position = UDim2.new(0, 0, 0, 36), Size = UDim2.new(1, -4, 0, 28), BackgroundTransparency = 1 }, top)
-new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder, VerticalAlignment = Enum.VerticalAlignment.Center }, toolRow)
-new("UIPadding", { PaddingLeft = UDim.new(0, 4) }, toolRow)
+local UIS = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
+local ICONS = R.MiscIcons
+local btnObjs, lineObjs = {}, {}
 
-local body = new("Frame", { Position = UDim2.new(0, 0, 0, 68), Size = UDim2.new(1, 0, 1, -(68 + 20)), BackgroundTransparency = 1 }, content)
+local function icon(parent, key, x)
+	if not ICONS then return nil end
+	local l = new("ImageLabel", { BackgroundTransparency = 1, Size = UDim2.fromOffset(16, 16), AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, x or 3, 0.5, 0), ZIndex = parent.ZIndex + 1 }, parent)
+	if not pcall(function() ICONS:DisplayByKey(l, key) end) then l:Destroy() return nil end
+	return l
+end
+local function hline(parent, props)
+	props.BorderSizePixel = 0
+	props.BackgroundColor3 = T.line
+	local f = new("Frame", props, parent)
+	lineObjs[#lineObjs + 1] = f
+	return f
+end
+
+local bar1 = new("Frame", { Size = UDim2.new(1, 0, 0, BARH), BackgroundColor3 = T.bar, BorderSizePixel = 0 }, content)
+local tabsFrame = new("Frame", { Size = UDim2.new(0, LEFTW, 1, 0), BackgroundColor3 = T.bar, BorderSizePixel = 0 }, bar1)
+local searchWrap = new("Frame", { Position = UDim2.new(0, LEFTW + 3, 0, 2), Size = UDim2.new(1, -(LEFTW + 6), 1, -4), BackgroundColor3 = T.back, BorderSizePixel = 0 }, bar1)
+stroke(searchWrap, T.line)
+local searchBox = new("TextBox", {
+	Position = UDim2.new(0, 5, 0, 0), Size = UDim2.new(1, -8, 1, 0), BackgroundTransparency = 1, TextColor3 = T.text,
+	PlaceholderText = "Search remotes, methods, arguments", PlaceholderColor3 = T.sub, Font = FONT, TextSize = 14,
+	ClearTextOnFocus = false, TextXAlignment = LEFT, Text = "",
+}, searchWrap)
+local toolRow = new("ScrollingFrame", {
+	Position = UDim2.new(0, 0, 0, BARH), Size = UDim2.new(1, 0, 0, BARH), BackgroundColor3 = T.bar, BorderSizePixel = 0, ScrollBarThickness = 0,
+	CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.X, ScrollingDirection = Enum.ScrollingDirection.X,
+}, content)
+new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 1), SortOrder = Enum.SortOrder.LayoutOrder, VerticalAlignment = Enum.VerticalAlignment.Center }, toolRow)
+new("UIPadding", { PaddingLeft = UDim.new(0, 2) }, toolRow)
+hline(content, { Position = UDim2.new(0, 0, 0, TOPH - 1), Size = UDim2.new(1, 0, 0, 1) })
+
+local body = new("Frame", { Position = UDim2.new(0, 0, 0, TOPH), Size = UDim2.new(1, 0, 1, -(TOPH + STATH)), BackgroundTransparency = 1 }, content)
 local statusLbl = new("TextLabel", {
-	AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 8, 1, 0), Size = UDim2.new(1, -16, 0, 18), BackgroundTransparency = 1, TextXAlignment = LEFT,
-	TextColor3 = T.sub, Font = FONT, TextSize = 14, TextTruncate = Enum.TextTruncate.AtEnd, Text = "Remote Spy ready.",
+	AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 6, 1, 0), Size = UDim2.new(1, -12, 0, STATH), BackgroundTransparency = 1, TextXAlignment = LEFT,
+	TextColor3 = T.sub, Font = FONT, TextSize = 13, TextTruncate = Enum.TextTruncate.AtEnd, Text = "Remote Spy ready.",
 }, content)
 
 local function setStatus(text)
@@ -47766,66 +48430,117 @@ local function setStatus(text)
 	S.noteUntil = os.clock() + 6
 end
 
-local btnObjs = {}
-local function mkBtn(parent, text, order, fn, h)
+local function mkBtn(parent, text, order, fn, iconKey)
 	local b = new("TextButton", {
-		AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, h or 26), Text = text, AutoButtonColor = false, BackgroundColor3 = T.btn,
+		AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, BARH - 2), Text = text, AutoButtonColor = false, BackgroundColor3 = T.bar,
 		BorderSizePixel = 0, TextColor3 = T.text, Font = FONT, TextSize = 14, LayoutOrder = order or 0,
 	}, parent)
-	round(b, 5)
-	new("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, b)
-	b.MouseEnter:Connect(function() b.BackgroundColor3 = (b:GetAttribute("on") and T.sel or T.btn):Lerp(Color3.new(1, 1, 1), 0.08) end)
-	b.MouseLeave:Connect(function() b.BackgroundColor3 = b:GetAttribute("on") and T.sel or T.btn end)
+	local hasIcon = iconKey and ICONS
+	new("UIPadding", { PaddingLeft = UDim.new(0, hasIcon and 22 or 6), PaddingRight = UDim.new(0, 6) }, b)
+	if hasIcon then icon(b, iconKey, -19) end
+	b.MouseEnter:Connect(function() b.BackgroundColor3 = (b:GetAttribute("on") and T.sel or T.bar):Lerp(Color3.new(1, 1, 1), 0.1) end)
+	b.MouseLeave:Connect(function() b.BackgroundColor3 = b:GetAttribute("on") and T.sel or T.bar end)
 	b.MouseButton1Click:Connect(function() fn(b) end)
 	btnObjs[#btnObjs + 1] = b
 	return b
 end
 local function setOn(b, on)
 	b:SetAttribute("on", on and true or false)
-	b.BackgroundColor3 = on and T.sel or T.btn
+	b.BackgroundColor3 = on and T.sel or T.bar
+end
+
+-- small side flyout (opens right of the button, or left when there is no room)
+local menuFrame, menuConn, menuAnchor
+local function closeMenu()
+	if menuConn then menuConn:Disconnect() menuConn = nil end
+	if menuFrame then menuFrame:Destroy() menuFrame = nil end
+	menuAnchor = nil
+end
+local function inside(g, pos)
+	local ap, as = g.AbsolutePosition, g.AbsoluteSize
+	return pos.X >= ap.X and pos.X <= ap.X + as.X and pos.Y >= ap.Y and pos.Y <= ap.Y + as.Y
+end
+local function openMenu(anchor, items)
+	if menuFrame and menuAnchor == anchor then closeMenu() return end
+	closeMenu()
+	local host = (R.Main and R.Main.MainGui) or content
+	local gui = host:IsA("ScreenGui") and host or host:FindFirstAncestorWhichIsA("ScreenGui")
+	local MW, IH = 150, 22
+	local h = 4
+	for _, it in ipairs(items) do h = h + ((it == "-") and 5 or IH) end
+	local f = new("Frame", { Name = "SpyMenu", Size = UDim2.fromOffset(MW, h), BackgroundColor3 = T.back, BorderSizePixel = 0, ZIndex = 800, Active = true }, host)
+	stroke(f, T.line)
+	local y = 2
+	for _, it in ipairs(items) do
+		if it == "-" then
+			new("Frame", { Position = UDim2.new(0, 4, 0, y + 2), Size = UDim2.new(1, -8, 0, 1), BackgroundColor3 = T.line, BorderSizePixel = 0, ZIndex = 801 }, f)
+			y = y + 5
+		else
+			local b = new("TextButton", {
+				Position = UDim2.new(0, 0, 0, y), Size = UDim2.new(1, 0, 0, IH), BackgroundColor3 = T.back, BorderSizePixel = 0, AutoButtonColor = false,
+				Text = it[1], TextColor3 = T.text, Font = FONT, TextSize = 14, TextXAlignment = LEFT, ZIndex = 801,
+			}, f)
+			new("UIPadding", { PaddingLeft = UDim.new(0, 26) }, b)
+			if it[2] then icon(b, it[2], -22) end
+			b.MouseEnter:Connect(function() b.BackgroundColor3 = T.sel end)
+			b.MouseLeave:Connect(function() b.BackgroundColor3 = T.back end)
+			b.MouseButton1Click:Connect(function()
+				closeMenu()
+				pcall(it[3])
+			end)
+			y = y + IH
+		end
+	end
+	local inset = (gui and not gui.IgnoreGuiInset) and GuiService:GetGuiInset() or Vector2.zero
+	local view = gui and gui.AbsoluteSize or Vector2.new(800, 600)
+	local ap, as = anchor.AbsolutePosition - inset, anchor.AbsoluteSize
+	local x = ap.X + as.X + 2
+	if x + MW > view.X then x = ap.X - MW - 2 end
+	x = math.clamp(x, 0, math.max(0, view.X - MW))
+	f.Position = UDim2.fromOffset(x, math.clamp(ap.Y, 0, math.max(0, view.Y - h)))
+	menuFrame, menuAnchor = f, anchor
+	menuConn = UIS.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			local pos = Vector2.new(input.Position.X, input.Position.Y)
+			if not inside(f, pos) and not inside(anchor, pos) then closeMenu() end
+		end
+	end)
 end
 
 -- left: remote list
-local leftList = round(new("ScrollingFrame", {
-	Position = UDim2.new(0, 4, 0, 0), Size = UDim2.new(0, LEFTW - 4, 1, -4), BackgroundColor3 = T.back, BorderSizePixel = 0, ScrollBarThickness = 4,
+local leftList = new("ScrollingFrame", {
+	Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(0, LEFTW, 1, 0), BackgroundColor3 = T.back, BorderSizePixel = 0, ScrollBarThickness = 6,
 	ScrollBarImageColor3 = T.sub, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y,
-}, body), 6)
-new("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }, leftList)
-new("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }, leftList)
+}, body)
+new("UIListLayout", { Padding = UDim.new(0, 0), SortOrder = Enum.SortOrder.LayoutOrder }, leftList)
+hline(body, { Position = UDim2.new(0, LEFTW, 0, 0), Size = UDim2.new(0, 1, 1, 0) })
 
 -- right: call cards + action strip
-local right = new("Frame", { Position = UDim2.new(0, LEFTW + 6, 0, 0), Size = UDim2.new(1, -(LEFTW + 10), 1, -4), BackgroundTransparency = 1 }, body)
-local calls = round(new("ScrollingFrame", {
-	Size = UDim2.new(1, 0, 1, -(ACTH + 4)), BackgroundColor3 = T.back, BorderSizePixel = 0, ScrollBarThickness = 4, ScrollBarImageColor3 = T.sub,
+local right = new("Frame", { Position = UDim2.new(0, LEFTW + 1, 0, 0), Size = UDim2.new(1, -(LEFTW + 1), 1, 0), BackgroundTransparency = 1 }, body)
+local calls = new("ScrollingFrame", {
+	Size = UDim2.new(1, 0, 1, -ACTH), BackgroundColor3 = T.back, BorderSizePixel = 0, ScrollBarThickness = 6, ScrollBarImageColor3 = T.sub,
 	CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y,
-}, right), 6)
-new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, calls)
-new("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }, calls)
+}, right)
+new("UIListLayout", { Padding = UDim.new(0, 0), SortOrder = Enum.SortOrder.LayoutOrder }, calls)
 local emptyLbl = new("TextLabel", {
-	Position = UDim2.new(0, 16, 0, 30), Size = UDim2.new(1, -32, 0, 70), BackgroundTransparency = 1, TextColor3 = T.sub, Font = FONT, TextSize = 16,
-	TextWrapped = true, Text = "",
-}, calls)
-emptyLbl.Parent = right
-emptyLbl.ZIndex = 3
+	Position = UDim2.new(0, 14, 0, 24), Size = UDim2.new(1, -28, 0, 60), BackgroundTransparency = 1, TextColor3 = T.sub, Font = FONT, TextSize = 14,
+	TextWrapped = true, Text = "", ZIndex = 3,
+}, right)
 
-local strip = round(new("Frame", { AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 0), Size = UDim2.new(1, 0, 0, ACTH), BackgroundColor3 = T.bar, BorderSizePixel = 0 }, right), 6)
-local selLbl = new("TextLabel", {
-	Position = UDim2.new(0, 10, 0, 3), Size = UDim2.new(1, -20, 0, 18), BackgroundTransparency = 1, TextXAlignment = LEFT, TextColor3 = T.text,
-	Font = FONTB, TextSize = 15, TextTruncate = Enum.TextTruncate.AtEnd, Text = "No call selected. Double click a card to open its code.",
-}, strip)
-local btnArea = new("ScrollingFrame", {
-	Position = UDim2.new(0, 6, 0, 24), Size = UDim2.new(1, -12, 1, -28), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3,
-	CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
-}, strip)
-new("UIGridLayout", { CellSize = UDim2.fromOffset(92, 24), CellPadding = UDim2.fromOffset(4, 4), SortOrder = Enum.SortOrder.LayoutOrder }, btnArea)
+local strip = new("ScrollingFrame", {
+	AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 0), Size = UDim2.new(1, 0, 0, ACTH), BackgroundColor3 = T.bar, BorderSizePixel = 0,
+	ScrollBarThickness = 0, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.X, ScrollingDirection = Enum.ScrollingDirection.X,
+}, right)
+new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 1), SortOrder = Enum.SortOrder.LayoutOrder, VerticalAlignment = Enum.VerticalAlignment.Center }, strip)
+new("UIPadding", { PaddingLeft = UDim.new(0, 2) }, strip)
+hline(right, { AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, -ACTH), Size = UDim2.new(1, 0, 0, 1), ZIndex = 2 })
 
 -- rules view (replaces the body while open)
-local rulesScroll = round(new("ScrollingFrame", {
-	Position = UDim2.new(0, 4, 0, 0), Size = UDim2.new(1, -8, 1, -4), BackgroundColor3 = T.back, BorderSizePixel = 0, ScrollBarThickness = 4, Visible = false,
+local rulesScroll = new("ScrollingFrame", {
+	Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(1, 0, 1, 0), BackgroundColor3 = T.back, BorderSizePixel = 0, ScrollBarThickness = 6, Visible = false,
 	CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
-}, body), 6)
-new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, rulesScroll)
-new("UIPadding", { PaddingTop = UDim.new(0, 4), PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }, rulesScroll)
+}, body)
+new("UIListLayout", { Padding = UDim.new(0, 1), SortOrder = Enum.SortOrder.LayoutOrder }, rulesScroll)
 
 -- ---------- log handling ----------
 local function blockedNow(e) return e.dir == "out" and S.blocked[e.name] == true end
@@ -47890,45 +48605,34 @@ local function removeByName(name)
 end
 
 local openCode, selectEntry
-local lastClick = { e = nil, t = 0 }
 
 local function updateCard(f, e)
 	local sel = S.sel == e
 	local blocked = blockedNow(e)
 	f.Bar.BackgroundColor3 = accentFor(e)
+	f.Line.BackgroundColor3 = T.line
 	f.Title.Text = e.name .. (e.dir == "in" and "   (incoming)" or "") .. (blocked and "   [blocked]" or "")
-	f.Meta.Text = (e.count > 1 and ("x" .. e.count .. "   ") or "") .. os.date("%X", e.stamp)
+	f.Meta.Text = e.method .. "   " .. (e.count > 1 and ("x" .. e.count .. "   ") or "") .. os.date("%X", e.stamp)
 	f.Args.Text = e.rich
-	local from = ""
-	if e.script then
-		local okS, nm = pcall(function() return e.script.Name end)
-		if okS then from = "  |  from " .. nm end
-	end
-	f.Origin.Text = e.method .. from
-	f.BackgroundColor3 = sel and T.sel:Lerp(T.bar, 0.55) or (blocked and T.bar:Lerp(COL_BLOCK, 0.18) or T.bar)
-	f.UIStroke.Transparency = sel and 0 or 1
+	f.BackgroundColor3 = sel and T.sel or (blocked and T.back:Lerp(COL_BLOCK, 0.18) or T.back)
 	f.Title.TextColor3 = blocked and Color3.fromRGB(255, 190, 190) or T.text
 end
 
 local function getCard(i)
 	local c = S.cardList[i]
 	if c then return c end
-	local f = round(new("Frame", { Name = "Card", Size = UDim2.new(1, -2, 0, 58), BackgroundColor3 = T.bar, BorderSizePixel = 0, LayoutOrder = i, Visible = false }, calls), 6)
-	local st = stroke(f, T.sel)
-	st.Transparency = 1
-	round(new("Frame", { Name = "Bar", Position = UDim2.new(0, 6, 0, 6), Size = UDim2.new(0, 4, 1, -12), BorderSizePixel = 0, BackgroundColor3 = COL_OUT }, f), 2)
-	new("TextLabel", { Name = "Title", Position = UDim2.new(0, 18, 0, 4), Size = UDim2.new(1, -150, 0, 20), BackgroundTransparency = 1, TextXAlignment = LEFT, TextColor3 = T.text, Font = FONTB, TextSize = 16, TextTruncate = Enum.TextTruncate.AtEnd }, f)
-	new("TextLabel", { Name = "Meta", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 4), Size = UDim2.fromOffset(130, 20), BackgroundTransparency = 1, TextXAlignment = RIGHT, TextColor3 = T.sub, Font = FONT, TextSize = 14 }, f)
-	new("TextLabel", { Name = "Args", Position = UDim2.new(0, 18, 0, 25), Size = UDim2.new(1, -28, 0, 16), BackgroundTransparency = 1, RichText = true, TextXAlignment = LEFT, TextColor3 = T.text, Font = MONO, TextSize = 13, TextTruncate = Enum.TextTruncate.AtEnd }, f)
-	new("TextLabel", { Name = "Origin", Position = UDim2.new(0, 18, 0, 41), Size = UDim2.new(1, -28, 0, 14), BackgroundTransparency = 1, TextXAlignment = LEFT, TextColor3 = T.sub, Font = FONT, TextSize = 13, TextTruncate = Enum.TextTruncate.AtEnd }, f)
+	local f = new("Frame", { Name = "Card", Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = T.back, BorderSizePixel = 0, LayoutOrder = i, Visible = false }, calls)
+	new("Frame", { Name = "Bar", Position = UDim2.new(0, 0, 0, 0), Size = UDim2.new(0, 3, 1, -1), BorderSizePixel = 0, BackgroundColor3 = COL_OUT }, f)
+	new("Frame", { Name = "Line", AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 0), Size = UDim2.new(1, 0, 0, 1), BorderSizePixel = 0, BackgroundColor3 = T.line }, f)
+	new("TextLabel", { Name = "Title", Position = UDim2.new(0, 10, 0, 2), Size = UDim2.new(1, -170, 0, 16), BackgroundTransparency = 1, TextXAlignment = LEFT, TextColor3 = T.text, Font = FONTB, TextSize = 14, TextTruncate = Enum.TextTruncate.AtEnd, Text = "" }, f)
+	new("TextLabel", { Name = "Meta", AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -6, 0, 2), Size = UDim2.fromOffset(160, 16), BackgroundTransparency = 1, TextXAlignment = RIGHT, TextColor3 = T.sub, Font = FONT, TextSize = 12, Text = "" }, f)
+	new("TextLabel", { Name = "Args", Position = UDim2.new(0, 10, 0, 18), Size = UDim2.new(1, -16, 0, 15), BackgroundTransparency = 1, RichText = true, TextXAlignment = LEFT, TextColor3 = T.text, Font = MONO, TextSize = 13, TextTruncate = Enum.TextTruncate.AtEnd, Text = "" }, f)
 	local hit = new("TextButton", { Name = "Hit", Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Text = "", ZIndex = 5 }, f)
 	hit.MouseButton1Click:Connect(function()
 		local e = S.cdata[f]
 		if not e then return end
 		selectEntry(e)
-		local now = os.clock()
-		if lastClick.e == e and now - lastClick.t < 0.4 then openCode(e) end
-		lastClick.e, lastClick.t = e, now
+		openCode(e)
 	end)
 	S.cardList[i] = f
 	return f
@@ -47941,7 +48645,7 @@ local function updateRow(g, row)
 	row.N.TextColor3 = blocked and Color3.fromRGB(255, 190, 190) or T.text
 	row.C.Text = "x" .. g.total
 	row.C.TextColor3 = T.sub
-	row.BackgroundColor3 = (S.selG[g.dir] == g) and T.sel or T.bar
+	row.BackgroundColor3 = (S.selG[g.dir] == g) and T.sel or T.back
 end
 local function selectGroup(g)
 	S.selG[g.dir] = (S.selG[g.dir] == g) and nil or g
@@ -47950,10 +48654,10 @@ local function selectGroup(g)
 	S.dirty = true
 end
 local function makeRow(g)
-	local row = round(new("Frame", { Name = "Remote", Size = UDim2.new(1, -2, 0, 30), BackgroundColor3 = T.bar, BorderSizePixel = 0, LayoutOrder = g.id }, leftList), 5)
-	round(new("Frame", { Name = "Dot", Position = UDim2.new(0, 8, 0.5, -4), Size = UDim2.fromOffset(8, 8), BorderSizePixel = 0, BackgroundColor3 = COL_OUT }, row), 4)
-	new("TextLabel", { Name = "N", Position = UDim2.new(0, 24, 0, 0), Size = UDim2.new(1, -80, 1, 0), BackgroundTransparency = 1, TextXAlignment = LEFT, TextColor3 = T.text, Font = FONT, TextSize = 15, TextTruncate = Enum.TextTruncate.AtEnd }, row)
-	new("TextLabel", { Name = "C", AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0), Size = UDim2.fromOffset(50, 20), BackgroundTransparency = 1, TextXAlignment = RIGHT, TextColor3 = T.sub, Font = FONTB, TextSize = 14 }, row)
+	local row = new("Frame", { Name = "Remote", Size = UDim2.new(1, 0, 0, ROWH), BackgroundColor3 = T.back, BorderSizePixel = 0, LayoutOrder = g.id }, leftList)
+	new("Frame", { Name = "Dot", Position = UDim2.new(0, 6, 0.5, -3), Size = UDim2.fromOffset(6, 6), BorderSizePixel = 0, BackgroundColor3 = COL_OUT }, row)
+	new("TextLabel", { Name = "N", Position = UDim2.new(0, 18, 0, 0), Size = UDim2.new(1, -62, 1, 0), BackgroundTransparency = 1, TextXAlignment = LEFT, TextColor3 = T.text, Font = FONT, TextSize = 14, TextTruncate = Enum.TextTruncate.AtEnd, Text = "" }, row)
+	new("TextLabel", { Name = "C", AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -4, 0.5, 0), Size = UDim2.fromOffset(40, 16), BackgroundTransparency = 1, TextXAlignment = RIGHT, TextColor3 = T.sub, Font = FONT, TextSize = 12, Text = "" }, row)
 	local hit = new("TextButton", { Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Text = "", ZIndex = 5 }, row)
 	hit.MouseButton1Click:Connect(function() selectGroup(g) end)
 	g.row = row
@@ -47963,13 +48667,14 @@ end
 local blockBtn
 local function refreshDetail()
 	local e = S.sel
-	if not e then
-		selLbl.Text = "No call selected. Double click a card to open its code."
-		if blockBtn then blockBtn.Text = "Block" end
-		return
+	if blockBtn then blockBtn.Text = (e and S.blocked[e.name]) and "Unblock" or "Block" end
+	if not e then return end
+	local from = ""
+	if e.script then
+		local okS, nm = pcall(function() return e.script.Name end)
+		if okS then from = "   from " .. nm end
 	end
-	selLbl.Text = e.name .. "   " .. e.method .. "   |   " .. pathText(e.remote)
-	if blockBtn then blockBtn.Text = S.blocked[e.name] and "Unblock" or "Block" end
+	setStatus(e.name .. "   " .. e.method .. from .. "   |   " .. pathText(e.remote))
 end
 selectEntry = function(e)
 	S.sel = e
@@ -47985,9 +48690,9 @@ local function renderRules()
 	local order = 0
 	local function addRule(kind, key, tbl)
 		order = order + 1
-		local row = round(new("Frame", { Size = UDim2.new(1, -2, 0, 34), BackgroundColor3 = T.bar, BorderSizePixel = 0, LayoutOrder = order }, rulesScroll), 5)
+		local row = round(new("Frame", { Size = UDim2.new(1, 0, 0, 24), BackgroundColor3 = T.bar, BorderSizePixel = 0, LayoutOrder = order }, rulesScroll), 5)
 		new("TextLabel", { Position = UDim2.new(0, 10, 0, 0), Size = UDim2.new(1, -110, 1, 0), BackgroundTransparency = 1, TextXAlignment = LEFT, TextColor3 = T.text, Font = FONT, TextSize = 15, TextTruncate = Enum.TextTruncate.AtEnd, Text = kind .. ":  " .. key }, row)
-		local rm = round(new("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0), Size = UDim2.fromOffset(78, 24), Text = "Remove", AutoButtonColor = false, BackgroundColor3 = T.btn, BorderSizePixel = 0, TextColor3 = T.text, Font = FONT, TextSize = 14 }, row), 5)
+		local rm = round(new("TextButton", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0), Size = UDim2.fromOffset(62, 20), Text = "Remove", AutoButtonColor = false, BackgroundColor3 = T.btn, BorderSizePixel = 0, TextColor3 = T.text, Font = FONT, TextSize = 14 }, row), 5)
 		rm.MouseButton1Click:Connect(function()
 			tbl[key] = nil
 			S.autoEx[key] = nil
@@ -48290,12 +48995,103 @@ local function replay(e, times)
 	task.delay(0.3, function() S.replaying = false end)
 end
 
-local codeBox, codeTitle, codeEntry
+local codeBox, codeTitle, codeEntry, cscroll, viewLbl, editBtn
+local codePlain, editing = "", false
+local refreshView
+
+-- ---------- syntax colours for the code view ----------
+local CC = { kw = "#F86D7C", str = "#ADF195", num = "#FFC600", com = "#7C8A7C", lit = "#FFC600", fn = "#E6D68A", bi = "#84D6F7", rem = "#61A1F1" }
+local KW = {}
+for w in ("and break do else elseif end for function if in local not or repeat return then until while continue"):gmatch("%S+") do KW[w] = true end
+local LIT = { ["nil"] = true, ["true"] = true, ["false"] = true }
+local BUILT = {}
+for w in ("game workspace script print warn pairs ipairs next table string math task Vector3 Vector2 CFrame Color3 UDim2 UDim Instance Enum firesignal loadstring pcall typeof tostring tonumber getgenv select unpack"):gmatch("%S+") do BUILT[w] = true end
+local REMV = { remote = true, args = true, result = true }
+local HL_MAX = 14000
+local function hesc(t) return (t:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")) end
+local function span(col, t) return '<font color="' .. col .. '">' .. hesc(t) .. "</font>" end
+local function highlight(src)
+	if #src > HL_MAX then return nil end
+	local out, plain, i, n = {}, {}, 1, #src
+	local function flushPlain()
+		if #plain > 0 then out[#out + 1] = hesc(table.concat(plain)) plain = {} end
+	end
+	local function push(col, t)
+		flushPlain()
+		out[#out + 1] = span(col, t)
+	end
+	while i <= n do
+		local c = src:sub(i, i)
+		if src:sub(i, i + 1) == "--" then
+			local eq = src:match("^%-%-%[(=*)%[", i)
+			local e
+			if eq then
+				local _, ce = src:find("]" .. eq .. "]", i, true)
+				e = ce or n
+			else
+				e = (src:find("\n", i, true) or (n + 1)) - 1
+			end
+			push(CC.com, src:sub(i, e))
+			i = e + 1
+		elseif c == '"' or c == "'" then
+			local j = i + 1
+			local e = n
+			while j <= n do
+				local d = src:sub(j, j)
+				if d == "\\" then j = j + 2
+				elseif d == c then e = j break
+				elseif d == "\n" then e = j - 1 break
+				else j = j + 1 end
+			end
+			if j > n then e = n end
+			push(CC.str, src:sub(i, e))
+			i = e + 1
+		elseif c == "[" and src:match("^%[=*%[", i) then
+			local eq = src:match("^%[(=*)%[", i)
+			local _, ce = src:find("]" .. eq .. "]", i, true)
+			local e = ce or n
+			push(CC.str, src:sub(i, e))
+			i = e + 1
+		elseif c:match("%d") then
+			local num = src:match("^0[xX]%x+", i) or src:match("^%d+%.?%d*[eE][%+%-]?%d+", i) or src:match("^%d+%.?%d*", i)
+			push(CC.num, num)
+			i = i + #num
+		elseif c:match("[%a_]") then
+			local id = src:match("^[%a_][%w_]*", i)
+			local nextc = src:sub(i + #id, i + #id)
+			if KW[id] then push(CC.kw, id)
+			elseif LIT[id] then push(CC.lit, id)
+			elseif REMV[id] then push(CC.rem, id)
+			elseif BUILT[id] then push(CC.bi, id)
+			elseif nextc == "(" then push(CC.fn, id)
+			else plain[#plain + 1] = id end
+			i = i + #id
+		else
+			plain[#plain + 1] = c
+			i = i + 1
+		end
+	end
+	flushPlain()
+	return table.concat(out)
+end
+
+refreshView = function()
+	local rich = highlight(codePlain)
+	viewLbl.RichText = rich ~= nil
+	viewLbl.Text = rich or codePlain
+end
+
 openCode = function(e)
 	if not e then return setStatus("Select a call first.") end
 	codeEntry = e
-	codeTitle.Text = e.name .. "  -  " .. e.method
-	codeBox.Text = stamp(codeFor(e))
+	codePlain = stamp(codeFor(e))
+	editing = false
+	codeBox.Visible = false
+	cscroll.Visible = true
+	editBtn.Text = "Edit"
+	setOn(editBtn, false)
+	codeTitle.Text = e.name .. "  -  " .. e.method .. "   (click the code to edit)"
+	refreshView()
 	pcall(function() cwin:Show() end)
 end
 local function need()
@@ -48303,40 +49099,66 @@ local function need()
 	return S.sel
 end
 
-local function dBtn(text, order, fn)
-	local b = round(new("TextButton", { Text = text, AutoButtonColor = false, BackgroundColor3 = T.btn, BorderSizePixel = 0, TextColor3 = T.text, Font = FONT, TextSize = 14, LayoutOrder = order }, btnArea), 5)
-	b.MouseEnter:Connect(function() b.BackgroundColor3 = T.btn:Lerp(Color3.new(1, 1, 1), 0.08) end)
-	b.MouseLeave:Connect(function() b.BackgroundColor3 = T.btn end)
-	b.MouseButton1Click:Connect(function() fn(b) end)
-	btnObjs[#btnObjs + 1] = b
-	return b
+-- ---------- copy / download flyouts ----------
+local function saveFile(tag, text)
+	local ok, err = pcall(function()
+		if not writefile then error("this executor has no writefile") end
+		if makefolder and isfolder and not isfolder("InstanceX") then makefolder("InstanceX") end
+		local name = "InstanceX/RemoteSpy_" .. tag .. "_" .. game.PlaceId .. "_" .. os.date("%H-%M-%S") .. ".lua"
+		writefile(name, stamp(text))
+		setStatus("Saved " .. name)
+	end)
+	if not ok then setStatus("Could not save: " .. tostring(err)) end
 end
+local function copied(ok, what) setStatus(ok and (what .. " copied.") or "Your executor has no clipboard function.") end
+
 local timesBox
-dBtn("View code", 1, function() local e = need() if e then openCode(e) end end)
-dBtn("Copy code", 2, function()
-	local e = need()
-	if e then setStatus(clip(codeFor(e)) and "Code copied." or "Your executor has no clipboard function.") end
-end)
-dBtn("Run", 3, function()
+local blockBtnRef
+mkBtn(strip, "View", 1, function() local e = need() if e then openCode(e) end end, "ViewScript")
+mkBtn(strip, "Run", 2, function()
 	local e = need()
 	if not e then return end
 	local n = math.clamp(math.floor(tonumber(timesBox.Text) or 1), 1, 200)
 	replay(e, n)
 	setStatus("Ran " .. e.name .. " x" .. n)
-end)
-timesBox = round(new("TextBox", {
-	Text = "1", PlaceholderText = "times", BackgroundColor3 = T.back, BorderSizePixel = 0, TextColor3 = T.text, Font = FONT, TextSize = 14,
-	ClearTextOnFocus = false, LayoutOrder = 4,
-}, btnArea), 5)
-dBtn("Copy path", 5, function()
-	local e = need()
-	if e then setStatus(clip(instExpr(e.remote)) and "Remote path copied." or "Your executor has no clipboard function.") end
-end)
-dBtn("Copy args", 6, function()
-	local e = need()
-	if e then setStatus(clip(argsCode(e.args)) and "Arguments copied." or "Your executor has no clipboard function.") end
-end)
-blockBtn = dBtn("Block", 7, function()
+end, "Play")
+timesBox = new("TextBox", {
+	Text = "1", PlaceholderText = "x", Size = UDim2.fromOffset(28, 18), BackgroundColor3 = T.back, BorderSizePixel = 0, TextColor3 = T.text, Font = FONT,
+	TextSize = 13, ClearTextOnFocus = false, LayoutOrder = 3,
+}, strip)
+stroke(timesBox, T.line)
+mkBtn(strip, "Copy \u{203A}", 4, function(b)
+	openMenu(b, {
+		{ "Copy code", "Copy", function() local e = need() if e then copied(clip(codeFor(e)), "Code") end end },
+		{ "Copy remote path", "Copy", function() local e = need() if e then copied(clip(instExpr(e.remote)), "Remote path") end end },
+		{ "Copy arguments", "Copy", function() local e = need() if e then copied(clip(argsCode(e.args)), "Arguments") end end },
+		"-",
+		{ "Copy all calls", "Copy", function()
+			local t = exportText()
+			if not t then return setStatus("Nothing to copy yet.") end
+			copied(clip(t), #S.logs .. " calls")
+		end },
+	})
+end, "Copy")
+mkBtn(strip, "Download \u{203A}", 5, function(b)
+	openMenu(b, {
+		{ "Save this call", "Save", function()
+			local e = need()
+			if e then saveFile((e.name:gsub("[^%w_]", "_")), codeFor(e)) end
+		end },
+		{ "Save all calls", "Save", function()
+			local t = exportText()
+			if not t then return setStatus("Nothing to save yet.") end
+			saveFile("all", t)
+		end },
+		{ "Save data module", "Save", function()
+			local t = R.SpyExport and R.SpyExport("module")
+			if not t then return setStatus("Nothing to save yet.") end
+			saveFile("data", t)
+		end },
+	})
+end, "Save")
+blockBtn = mkBtn(strip, "Block", 6, function()
 	local e = need()
 	if not e then return end
 	if S.blocked[e.name] then S.blocked[e.name] = nil else S.blocked[e.name] = true end
@@ -48345,34 +49167,35 @@ blockBtn = dBtn("Block", 7, function()
 	refreshDetail()
 	S.full = true
 	S.dirty = true
-end)
-dBtn("Exclude", 8, function()
-	local e = need()
-	if not e then return end
-	S.excluded[e.name] = true
-	saveRules()
-	removeByName(e.name)
-	setStatus("Excluded " .. e.name .. ". Undo it in Rules.")
-end)
-dBtn("Ignore call", 9, function()
-	local e = need()
-	if not e then return end
-	S.ignored[e.sig] = true
-	saveRules()
-	dropEntry(e, true)
-	setStatus("Ignoring this exact call. Undo it in Rules.")
-end)
-dBtn("Remove", 10, function()
-	local e = need()
-	if e then dropEntry(e, true) end
-end)
-dBtn("Clear remote", 11, function()
-	local e = need()
-	if e and e.group then
-		local es = table.clone(e.group.entries)
-		for _, x in ipairs(es) do dropEntry(x, true) end
-	end
-end)
+end, "Delete")
+mkBtn(strip, "Hide \u{203A}", 7, function(b)
+	openMenu(b, {
+		{ "Exclude remote", "Delete", function()
+			local e = need()
+			if not e then return end
+			S.excluded[e.name] = true
+			saveRules()
+			removeByName(e.name)
+			setStatus("Excluded " .. e.name .. ". Undo it in Rules.")
+		end },
+		{ "Ignore this call", "RemoveStar", function()
+			local e = need()
+			if not e then return end
+			S.ignored[e.sig] = true
+			saveRules()
+			dropEntry(e, true)
+			setStatus("Ignoring this exact call. Undo it in Rules.")
+		end },
+		{ "Remove this call", "Delete", function() local e = need() if e then dropEntry(e, true) end end },
+		{ "Clear this remote", "Group", function()
+			local e = need()
+			if e and e.group then
+				local es = table.clone(e.group.entries)
+				for _, x in ipairs(es) do dropEntry(x, true) end
+			end
+		end },
+	})
+end, "RemoveStar")
 
 -- tabs
 local tabBtns = {}
@@ -48380,7 +49203,7 @@ local function setTab(dir)
 	S.tab = dir
 	S.sel = nil
 	for d, b in pairs(tabBtns) do
-		b.BackgroundColor3 = (d == dir) and T.sel or T.back
+		b.BackgroundColor3 = (d == dir) and T.sel or T.bar
 		b:SetAttribute("on", d == dir)
 	end
 	refreshDetail()
@@ -48388,10 +49211,10 @@ local function setTab(dir)
 	S.dirty = true
 end
 local function mkTab(label, dir, x)
-	local b = round(new("TextButton", {
-		Position = UDim2.new(x, x == 0 and 2 or 0, 0, 2), Size = UDim2.new(0.5, -3, 1, -4), Text = label, AutoButtonColor = false, BackgroundColor3 = T.back,
-		BorderSizePixel = 0, TextColor3 = T.text, Font = FONTB, TextSize = 15,
-	}, tabsFrame), 5)
+	local b = new("TextButton", {
+		Position = UDim2.new(x, 0, 0, 0), Size = UDim2.new(0.5, 0, 1, 0), Text = label, AutoButtonColor = false, BackgroundColor3 = T.bar,
+		BorderSizePixel = 0, TextColor3 = T.text, Font = FONT, TextSize = 14,
+	}, tabsFrame)
 	b.MouseButton1Click:Connect(function() setTab(dir) end)
 	tabBtns[dir] = b
 	return b
@@ -48421,26 +49244,26 @@ spyBtn = mkBtn(toolRow, "Spy: OFF", 1, function(b)
 	else
 		if startSpy() then setStatus("Spy is on. " .. S.hookInfo) end
 	end
-end)
+end, "Play")
 pauseBtn = mkBtn(toolRow, "Pause", 2, function(b)
 	S.paused = not S.paused
 	setOn(b, S.paused)
 	b.Text = S.paused and "Paused" or "Pause"
-end)
+end, "Pause")
 inBtn = mkBtn(toolRow, "Incoming", 3, function(b)
 	setIncoming(not S.incoming)
 	setOn(b, S.incoming)
 	setStatus(S.incoming and "Listening to incoming events." or "Stopped listening to incoming events.")
-end)
+end, "CallRemote")
 stackBtn = mkBtn(toolRow, "Stack", 4, function(b)
 	S.stack = not S.stack
 	setOn(b, S.stack)
-end)
+end, "Group")
 setOn(stackBtn, true)
 spamBtn = mkBtn(toolRow, "Spam guard", 5, function(b)
 	S.spam = not S.spam
 	setOn(b, S.spam)
-end)
+end, "AddStar")
 setOn(spamBtn, true)
 rulesBtn = mkBtn(toolRow, "Rules", 6, function(b)
 	S.view = S.view == "rules" and "log" or "rules"
@@ -48448,24 +49271,8 @@ rulesBtn = mkBtn(toolRow, "Rules", 6, function(b)
 	b.Text = S.view == "rules" and "Back" or "Rules"
 	S.full = true
 	S.dirty = true
-end)
-mkBtn(toolRow, "Copy all", 7, function()
-	local t = exportText()
-	if not t then return setStatus("Nothing to copy yet.") end
-	setStatus(clip(t) and ("Copied " .. #S.logs .. " calls as a script.") or "Your executor has no clipboard function.")
-end)
-mkBtn(toolRow, "Save", 8, function()
-	local t = exportText()
-	if not t then return setStatus("Nothing to save yet.") end
-	local ok, err = pcall(function()
-		if makefolder and isfolder and not isfolder("InstanceX") then makefolder("InstanceX") end
-		local name = "InstanceX/RemoteSpy_" .. game.PlaceId .. "_" .. os.date("%H-%M-%S") .. ".lua"
-		writefile(name, stamp(t))
-		setStatus("Saved " .. name)
-	end)
-	if not ok then setStatus("Could not save: " .. tostring(err)) end
-end)
-mkBtn(toolRow, "Clear", 9, function()
+end, "ExploreData")
+mkBtn(toolRow, "Clear", 7, function()
 	for _, dir in ipairs({ "out", "in" }) do
 		for _, g in ipairs(S.glist[dir]) do
 			if g.row then g.row:Destroy() end
@@ -48476,7 +49283,7 @@ mkBtn(toolRow, "Clear", 9, function()
 	refreshDetail()
 	S.full = true
 	S.dirty = true
-end)
+end, "Delete")
 
 searchBox:GetPropertyChangedSignal("Text"):Connect(function()
 	S.filter = searchBox.Text:lower()
@@ -48485,33 +49292,62 @@ searchBox:GetPropertyChangedSignal("Text"):Connect(function()
 end)
 
 -- ---------- code window ----------
-local cbar = new("Frame", { Size = UDim2.new(1, 0, 0, 40), BackgroundColor3 = T.bar, BorderSizePixel = 0 }, ccontent)
+local CBAR = 22
+local cbar = new("Frame", { Size = UDim2.new(1, 0, 0, CBAR), BackgroundColor3 = T.bar, BorderSizePixel = 0 }, ccontent)
+local cbtns = new("Frame", { Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1 }, cbar)
+new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 1), SortOrder = Enum.SortOrder.LayoutOrder, VerticalAlignment = Enum.VerticalAlignment.Center }, cbtns)
+new("UIPadding", { PaddingLeft = UDim.new(0, 2) }, cbtns)
 codeTitle = new("TextLabel", {
-	Position = UDim2.new(0, 10, 0, 2), Size = UDim2.new(1, -20, 0, 16), BackgroundTransparency = 1, TextXAlignment = LEFT, TextColor3 = T.sub,
-	Font = FONTB, TextSize = 14, TextTruncate = Enum.TextTruncate.AtEnd, Text = "No call opened",
-}, cbar)
-local cbtns = new("Frame", { Position = UDim2.new(0, 6, 0, 18), Size = UDim2.new(1, -12, 0, 20), BackgroundTransparency = 1 }, cbar)
-new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, cbtns)
-local function cBtn(text, order, fn)
-	local b = round(new("TextButton", { AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, 20), Text = text, AutoButtonColor = false, BackgroundColor3 = T.btn, BorderSizePixel = 0, TextColor3 = T.text, Font = FONT, TextSize = 14, LayoutOrder = order }, cbtns), 5)
-	new("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, b)
-	b.MouseButton1Click:Connect(function() fn(b) end)
-	btnObjs[#btnObjs + 1] = b
-	return b
-end
-local cscroll = new("ScrollingFrame", {
-	Position = UDim2.new(0, 0, 0, 40), Size = UDim2.new(1, 0, 1, -40), BackgroundColor3 = T.back, BorderSizePixel = 0, ScrollBarThickness = 8,
-	CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.XY,
+	AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 6, 1, 0), Size = UDim2.new(1, -12, 0, STATH), BackgroundTransparency = 1, TextXAlignment = LEFT,
+	TextColor3 = T.sub, Font = FONT, TextSize = 13, TextTruncate = Enum.TextTruncate.AtEnd, Text = "No call opened",
 }, ccontent)
-codeBox = new("TextBox", {
-	Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.XY, BackgroundTransparency = 1, TextColor3 = T.text, Font = MONO,
-	TextSize = 14, MultiLine = true, ClearTextOnFocus = false, TextXAlignment = LEFT, TextYAlignment = Enum.TextYAlignment.Top,
-	TextWrapped = false, Text = "",
+cscroll = new("ScrollingFrame", {
+	Position = UDim2.new(0, 0, 0, CBAR), Size = UDim2.new(1, 0, 1, -(CBAR + STATH)), BackgroundColor3 = T.back, BorderSizePixel = 0, ScrollBarThickness = 6,
+	CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y,
+}, ccontent)
+viewLbl = new("TextLabel", {
+	Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, TextColor3 = T.text, Font = MONO, TextSize = 14,
+	TextXAlignment = LEFT, TextYAlignment = Enum.TextYAlignment.Top, TextWrapped = true, RichText = true, Text = "",
 }, cscroll)
+new("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingTop = UDim.new(0, 6), PaddingRight = UDim.new(0, 8), PaddingBottom = UDim.new(0, 6) }, viewLbl)
+codeBox = new("TextBox", {
+	Position = UDim2.new(0, 0, 0, CBAR), Size = UDim2.new(1, 0, 1, -(CBAR + STATH)), BackgroundColor3 = T.back, BorderSizePixel = 0, TextColor3 = T.text,
+	Font = MONO, TextSize = 14, MultiLine = true, ClearTextOnFocus = false, TextXAlignment = LEFT, TextYAlignment = Enum.TextYAlignment.Top,
+	TextWrapped = true, Text = "", Visible = false, ClipsDescendants = true,
+}, ccontent)
 new("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingTop = UDim.new(0, 6), PaddingRight = UDim.new(0, 8), PaddingBottom = UDim.new(0, 6) }, codeBox)
-cBtn("Copy", 1, function() clip(codeBox.Text) end)
-cBtn("Run code", 2, function()
-	local fn, err = loadstring(codeBox.Text, "=RemoteSpy")
+codeBox.FocusLost:Connect(function() codePlain = codeBox.Text end)
+
+local function enterEdit()
+	if editing then return end
+	editing = true
+	codeBox.Text = codePlain
+	codeBox.Visible = true
+	cscroll.Visible = false
+	editBtn.Text = "Done"
+	setOn(editBtn, true)
+	task.defer(function() pcall(function() codeBox:CaptureFocus() end) end)
+end
+local function exitEdit()
+	if editing then codePlain = codeBox.Text end
+	editing = false
+	codeBox.Visible = false
+	cscroll.Visible = true
+	editBtn.Text = "Edit"
+	setOn(editBtn, false)
+	refreshView()
+end
+-- tap the code to edit it
+local viewHit = new("TextButton", { Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, Text = "", ZIndex = 3 }, viewLbl)
+viewHit.MouseButton1Click:Connect(enterEdit)
+
+mkBtn(cbtns, "Copy", 1, function()
+	if editing then codePlain = codeBox.Text end
+	codeTitle.Text = clip(codePlain) and "Code copied." or "Your executor has no clipboard function."
+end, "Copy")
+mkBtn(cbtns, "Run", 2, function()
+	if editing then codePlain = codeBox.Text end
+	local fn, err = loadstring(codePlain, "=RemoteSpy")
 	if not fn then
 		codeTitle.Text = "Syntax error: " .. tostring(err)
 		return
@@ -48520,10 +49356,16 @@ cBtn("Run code", 2, function()
 	local ok, e2 = pcall(fn)
 	task.delay(0.3, function() S.replaying = false end)
 	codeTitle.Text = ok and "Code ran." or ("Error: " .. tostring(e2))
-end)
-cBtn("Reset", 3, function()
-	if codeEntry then codeBox.Text = stamp(codeFor(codeEntry)) end
-end)
+end, "Play")
+mkBtn(cbtns, "Reset", 3, function()
+	if not codeEntry then return end
+	codePlain = stamp(codeFor(codeEntry))
+	if editing then codeBox.Text = codePlain end
+	refreshView()
+end, "Undo")
+editBtn = mkBtn(cbtns, "Edit", 4, function()
+	if editing then exitEdit() else enterEdit() end
+end, "Rename")
 
 -- ---------- loop and cleanup ----------
 local acc = 0
@@ -48539,22 +49381,23 @@ table.insert(S.conns, RunService.Heartbeat:Connect(function(dt)
 end))
 
 R.SpyRefresh = function()
-	for _, o in ipairs({ leftList, calls, searchBox, tabsFrame, rulesScroll, cscroll, timesBox }) do o.BackgroundColor3 = T.back end
-	strip.BackgroundColor3 = T.bar
-	cbar.BackgroundColor3 = T.bar
+	for _, o in ipairs({ leftList, calls, rulesScroll, cscroll, codeBox, searchWrap, timesBox }) do o.BackgroundColor3 = T.back end
+	for _, o in ipairs({ bar1, tabsFrame, toolRow, strip, cbar }) do o.BackgroundColor3 = T.bar end
+	for _, o in ipairs(lineObjs) do o.BackgroundColor3 = T.line end
 	searchBox.TextColor3 = T.text
 	searchBox.PlaceholderColor3 = T.sub
 	for _, o in ipairs({ statusLbl, emptyLbl, codeTitle }) do o.TextColor3 = T.sub end
-	selLbl.TextColor3 = T.text
 	codeBox.TextColor3 = T.text
+	viewLbl.TextColor3 = T.text
+	timesBox.TextColor3 = T.text
 	for _, b in ipairs(btnObjs) do
-		if b.Parent and b ~= timesBox then
+		if b.Parent then
 			b.TextColor3 = T.text
-			b.BackgroundColor3 = b:GetAttribute("on") and T.sel or T.btn
+			b.BackgroundColor3 = b:GetAttribute("on") and T.sel or T.bar
 		end
 	end
 	for d, b in pairs(tabBtns) do
-		b.BackgroundColor3 = (d == S.tab) and T.sel or T.back
+		b.BackgroundColor3 = (d == S.tab) and T.sel or T.bar
 		b.TextColor3 = T.text
 	end
 	S.cstate = {}
@@ -48564,6 +49407,7 @@ end
 
 genv.__RPP_SpyCleanup = function()
 	S.alive = false
+	pcall(closeMenu)
 	S.on = false
 	for _, c in ipairs(S.conns) do pcall(function() c:Disconnect() end) end
 	setIncoming(false)
