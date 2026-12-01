@@ -15931,7 +15931,7 @@ Main = (function()
 
 			local ids, kids, order = {}, {}, 0
 			local lastYield = os.clock()
-			local sliceT = options.SafeMode ~= false and 0.008 or 0.022
+			local sliceT = options.Turbo and 0.045 or (options.SafeMode ~= false and 0.008 or 0.022)
 			local maxInst = tonumber(options.MaxInstances) or 400000
 			local capped = false
 			local function slice()
@@ -22233,10 +22233,19 @@ function K.newButton(parent, text, color)
 end
 
 function K.flash(btn, text)
-	local old = btn.Text
+	local old = btn:GetAttribute("IXOrig")
+	if old == nil then
+		old = btn.Text
+		btn:SetAttribute("IXOrig", old)
+	end
 	btn.Text = text
-	task.delay(1, function()
-		if btn.Parent then btn.Text = old end
+	local my = (btn:GetAttribute("IXTok") or 0) + 1
+	btn:SetAttribute("IXTok", my)
+	task.delay(1.2, function()
+		if btn.Parent and btn:GetAttribute("IXTok") == my then
+			btn.Text = old
+			btn:SetAttribute("IXOrig", nil)
+		end
 	end)
 end
 
@@ -28717,7 +28726,7 @@ function X.modelDownload(insts, label, btn, noIds)
 		target.Name = "InstanceX_Models"
 		local n = 0
 		for _, it in ipairs(insts) do
-			if n >= 300 then capped = true break end
+			if n >= 5000 then capped = true break end
 			local okC, cl = pcall(function()
 				local was = it.Archivable
 				it.Archivable = true
@@ -28737,9 +28746,9 @@ function X.modelDownload(insts, label, btn, noIds)
 	local name = "InstanceX/Model_" .. safe .. (noIds and "_noid_" or "_") .. os.date("%H-%M-%S")
 	if btn then K.flash(btn, "Saving...") end
 	task.spawn(function()
-		local ok, res = pcall(save, target, name, { ForceBuiltin = true, Decompile = false, IgnoreDefaultProps = true, RemovePlayerCharacters = false, SafeMode = true, NoAssetIds = noIds == true })
+		local ok, res = pcall(save, target, name, { ForceBuiltin = true, Decompile = false, IgnoreDefaultProps = true, RemovePlayerCharacters = false, SafeMode = false, Turbo = true, NoAssetIds = noIds == true })
 		if #insts > 1 then pcall(function() target:Destroy() end) end
-		out(ok and ("Saved " .. tostring(res or name) .. (capped and " (first 300 objects)" or "")) or ("Could not save: " .. tostring(res)))
+		out(ok and ("Saved " .. tostring(res or name) .. (capped and " (first 5000 objects)" or "")) or ("Could not save: " .. tostring(res)))
 		if btn then K.flash(btn, ok and "Saved" or "Fail") end
 	end)
 end
@@ -28827,23 +28836,62 @@ function X.soundAccess(idStr)
 	return res
 end
 
+-- checks many sound ids at once (16 workers); anything not answered within a minute is left as UNKNOWN
+function X.soundAccessBatch(ids, onProgress)
+	local seen, queue = {}, {}
+	for _, id in ipairs(ids) do
+		local n = tostring(id or ""):match("%d+")
+		if n and not seen[n] and not X.accessCache[n] then
+			seen[n] = true
+			queue[#queue + 1] = n
+		end
+	end
+	local total = #queue
+	if total == 0 then return end
+	local Market = game:GetService("MarketplaceService")
+	local qi, running, finished = 0, 0, 0
+	local function worker()
+		while true do
+			qi += 1
+			local n = queue[qi]
+			if not n then break end
+			local res
+			for attempt = 1, 3 do
+				local ok, info = pcall(Market.GetProductInfo, Market, tonumber(n), Enum.InfoType.Asset)
+				if ok and type(info) == "table" then res = "PUBLIC" break end
+				local msg = tostring(info):lower()
+				if msg:find("throttl") or msg:find("too many") or msg:find("http") then task.wait(0.5 * attempt) else res = "PRIVATE" break end
+			end
+			if res then X.accessCache[n] = res end
+			finished += 1
+			if onProgress and finished % 25 == 0 then onProgress(finished, total) end
+		end
+		running -= 1
+	end
+	for _ = 1, math.min(16, total) do
+		running += 1
+		task.spawn(worker)
+	end
+	local t0 = os.clock()
+	while running > 0 and os.clock() - t0 < 60 do task.wait(0.1) end
+end
+
 -- list file:  SFX | NAME | LOCATION | ID | PUBLIC or PRIVATE   /   VFX | NAME | LOCATION | ID
 function X.writeList(kind, list, btn, tag)
 	if btn then K.flash(btn, "Working...") end
 	task.spawn(function()
 		local fmtHead = kind == "SFX" and "SFX | NAME | LOCATION | ID | PUBLIC or PRIVATE" or (kind == "VFX" and "VFX | NAME | LOCATION | ID" or (kind .. " | NAME | LOCATION | MESH IDS"))
 		local lines = { string.format("-- Instance X %s list, place %s, %s, %d entries", kind, tostring(game.PlaceId), os.date("%Y-%m-%d %H:%M:%S"), #list), "-- " .. fmtHead, "" }
-		local checked = 0
-		for i, it in ipairs(list) do
+		if kind == "SFX" then
+			local ids = {}
+			for _, it in ipairs(list) do ids[#ids + 1] = it.id end
+			X.soundAccessBatch(ids, function(d, t) out(string.format("Checking SFX access %d / %d ...", d, t)) end)
+		end
+		for _, it in ipairs(list) do
 			local nm, loc, id = tostring(it.name or ""), tostring(it.path or ""), tostring(it.id or "")
 			if kind == "SFX" then
-				local acc = "UNKNOWN"
-				if checked < 300 then
-					acc = X.soundAccess(id)
-					checked += 1
-					if checked % 10 == 0 then out(string.format("Checking SFX access %d / %d ...", i, #list)) end
-				end
-				lines[#lines + 1] = string.format("SFX | %s | %s | %s | %s", nm, loc, id, acc)
+				local n = id:match("%d+")
+				lines[#lines + 1] = string.format("SFX | %s | %s | %s | %s", nm, loc, id, (n and X.accessCache[n]) or "UNKNOWN")
 			elseif kind == "VFX" then
 				lines[#lines + 1] = string.format("VFX | %s | %s | %s", nm, loc, id)
 			else
