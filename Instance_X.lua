@@ -2466,41 +2466,22 @@ local function main()
 			end, "lua")
 		end
 
+		-- "Download..." opens a small flyout menu beside the context menu: icon + name per way of saving the selection
+		local dlMenu
 		context:Register("DOWNLOAD_MENU",{Name = "Download...", IconMap = Explorer.MiscIcons, Icon = "Save", OnClick = function()
-			local win = Explorer.DownloadWindow
-			if not win then
-				win = Lib.Window.new()
-				win.Alignable = false
-				win.Resizable = false
-				win:SetTitle("Download")
-				win:SetSize(300, 232)
-				local info = Lib.Label.new()
-				info.Position = UDim2.new(0, 8, 0, 6)
-				info.Size = UDim2.new(1, -16, 0, 20)
-				win:Add(info, "Info")
+			if not dlMenu then
+				dlMenu = Lib.ContextMenu.new()
+				dlMenu.Width = 210
 				local rows = {
-					{ "Model / place file (.rbxmx, services .rbxlx)", "FILE", function() context.Registered.SAVE_INST.OnClick() end },
-					{ "Client script (.lua)", "CLIENT", saveClientOfSelection },
-					{ "Code that rebuilds it (.lua)", "CODE", function() context.Registered.SAVE_CODE.OnClick() end },
-					{ "Script source (.txt)", "SRC", function() context.Registered.SAVE_SCRIPT.OnClick() end },
-					{ "Script bytecode (.txt)", "BYTE", function() context.Registered.SAVE_BYTECODE.OnClick() end },
+					{ "DL_FILE", "Model / place file (.rbxmx)", "Save", function() context.Registered.SAVE_INST.OnClick() end },
+					{ "DL_CLIENT", "Client script (.lua)", "Play", saveClientOfSelection },
+					{ "DL_CODE", "Code that rebuilds it (.lua)", "Reference", function() context.Registered.SAVE_CODE.OnClick() end },
+					{ "DL_SRC", "Script source (.txt)", "ViewScript", function() context.Registered.SAVE_SCRIPT.OnClick() end },
+					{ "DL_BYTE", "Script bytecode (.txt)", "SelectChildren", function() context.Registered.SAVE_BYTECODE.OnClick() end },
 				}
-				local buttons = {}
-				for i, r in ipairs(rows) do
-					local b = Lib.Button.new()
-					b.Text = r[1]
-					b.Position = UDim2.new(0, 8, 0, 30 + (i - 1) * 32)
-					b.Size = UDim2.new(1, -16, 0, 26)
-					b.OnClick:Connect(function()
-						if b.Disabled then return end
-						win:Close()
-						task.spawn(r[3])
-					end)
-					win:Add(b, "Btn_" .. r[2])
-					buttons[r[2]] = b
+				for _, r in ipairs(rows) do
+					dlMenu:Register(r[1], { Name = r[2], IconMap = Explorer.MiscIcons, Icon = r[3], OnClick = function() task.spawn(r[4]) end })
 				end
-				win.DownloadInfo, win.DownloadButtons = info, buttons
-				Explorer.DownloadWindow = win
 			end
 			local count, hasScript = 0, false
 			for _, node in ipairs(selection.List) do
@@ -2508,15 +2489,27 @@ local function main()
 				local ok, viable = pcall(function() return node.Obj:IsA("LuaSourceContainer") and env.isViableDecompileScript(node.Obj) end)
 				if ok and viable then hasScript = true end
 			end
-			win.DownloadInfo.Text = count == 0 and "Nothing selected" or (count .. (count == 1 and " object" or " objects") .. " selected")
-			local B = win.DownloadButtons
-			B.FILE:SetDisabled(count == 0 or env.saveinstance == nil)
-			B.CLIENT:SetDisabled(count == 0)
-			B.CODE:SetDisabled(count == 0)
-			B.SRC:SetDisabled(not hasScript or not env.isdecompile)
-			B.BYTE:SetDisabled(not hasScript or env.getscriptbytecode == nil)
-			win:Show()
+			dlMenu:Clear()
+			dlMenu:AddRegistered("DL_FILE", count == 0 or env.saveinstance == nil)
+			dlMenu:AddRegistered("DL_CLIENT", count == 0)
+			dlMenu:AddRegistered("DL_CODE", count == 0)
+			dlMenu:AddRegistered("DL_SRC", not hasScript or not env.isdecompile)
+			dlMenu:AddRegistered("DL_BYTE", not hasScript or env.getscriptbytecode == nil)
+
+			-- sit next to the row that was clicked: left of the menu, or right when there is no room
+			local mainF = context.GuiElems.Main
+			local rowY = 0
+			for _, it in ipairs(context.Items) do
+				if it.Name == "Download..." and context.ItemToEntryMap and context.ItemToEntryMap[it] then
+					rowY = context.ItemToEntryMap[it].AbsolutePosition.Y - mainF.AbsolutePosition.Y
+				end
+			end
+			local mw = mainF.AbsoluteSize.X > 0 and mainF.AbsoluteSize.X or context.Width
+			local x = mainF.Position.X.Offset - dlMenu.Width
+			if x < 0 then x = mainF.Position.X.Offset + mw end
+			dlMenu:Show(x, mainF.Position.Y.Offset + rowY)
 		end})
+		context.Registered.DOWNLOAD_MENU.NoHide = true
 
 		context:Register("SELECT_CHARACTER",{Name = "Select Character", IconMap = Explorer.LegacyClassIcons, Icon = 9, OnClick = function()
 			local newSelection = {}
@@ -15860,7 +15853,7 @@ Main = (function()
 					block = block:gsub('<Content name="([%w_]+)">.-</Content>', function(nm)
 						if #nm <= 7 or nm:sub(-7) ~= "Content" then return nil end
 						local base, legacy = nm:sub(1, -8), TWIN[nm]
-						if (legacy and have[legacy]) or have[base] or have[base .. "Id"] or have[base .. "ID"] then
+						if (legacy and have[legacy]) or have[base] or have[base .. "Id"] or have[base .. "ID"] or (nm == "TextureContent" and (have.Graphic or have.Texture or have.TextureID)) then
 							removed = removed + 1
 							return ""
 						end
@@ -16097,7 +16090,7 @@ Main = (function()
 						if #nm > 7 and nm:sub(-7) == "Content" then
 							local base = nm:sub(1, -8)
 							local legacy = twin[nm]
-							if (legacy and have[legacy]) or have[base] or have[base .. "Id"] or have[base .. "ID"] then drop = true end
+							if (legacy and have[legacy]) or have[base] or have[base .. "Id"] or have[base .. "ID"] or (nm == "TextureContent" and (have.Graphic or have.Texture or have.TextureID)) then drop = true end
 						end
 						if not drop then kept[#kept + 1] = q end
 					end
@@ -16317,6 +16310,13 @@ Main = (function()
 				return "-- source not available for " .. o.Name
 			end
 
+			-- NoAssetIds: a version that opens anywhere: no asset ids at all, meshes and unions become plain parts with the same size/colour
+			local noIds = options.NoAssetIds == true
+			local function classFor(o)
+				local c = o.ClassName
+				if noIds and (c == "MeshPart" or c == "UnionOperation" or c == "NegateOperation" or c == "IntersectOperation") then return "Part" end
+				return c
+			end
 			local function pivotFrag(cf)
 				local c = { cf:GetComponents() }
 				local tags = { "X", "Y", "Z", "R00", "R01", "R02", "R10", "R11", "R12", "R20", "R21", "R22" }
@@ -16327,13 +16327,13 @@ Main = (function()
 			end
 
 			local function itemProps(o)
-				local cn = o.ClassName
+				local cn = classFor(o)
 				local out = {}
 				local defs = ignoreDefaults and defaultsFor(cn) or nil
 				local isPart = cn ~= "Terrain" and o:IsA("BasePart")
 				for _, p in ipairs(propsFor(cn)) do
 					-- parts keep their dimensions under the name Studio reads ("size"), written right after this loop
-					if not (isPart and (p.Name == "Size" or (cn == "Part" and p.Name == "Shape"))) then
+					if not (isPart and (p.Name == "Size" or (cn == "Part" and p.Name == "Shape"))) and not (noIds and (p.ValueType.Name == "Content" or p.ValueType.Name == "ContentId")) then
 						local s = propFrag(o, p)
 						if s and not (p.Name:sub(-7) == "Content" and s:find("><null></null></Content>", 1, true)) and not (defs and defs[p.Name] == s and not alwaysKeep[p.Name]) then
 							out[#out + 1] = s
@@ -16405,7 +16405,7 @@ Main = (function()
 
 			local done = 0
 			local function writeItem(o)
-				emit('<Item class="' .. esc(o.ClassName) .. '" referent="' .. ids[o] .. '"><Properties>')
+				emit('<Item class="' .. esc(classFor(o)) .. '" referent="' .. ids[o] .. '"><Properties>')
 				local okP, props = pcall(itemProps, o)
 				if okP then
 					for _, f in ipairs(props) do emit(f) end
@@ -23276,11 +23276,12 @@ local function clearKind(kind)
 	table.clear(exportLog[kind])
 	if kind == "Anim" then table.clear(entriesById) end
 	if kind == "Model" and X.modelItems then table.clear(X.modelItems) end
+	if X.fxList and X.fxList[kind] then X.fxList[kind], X.fxMap[kind] = {}, {} end
 	updateTabText(kind)
 end
 
 -- download everything logged on a tab, or only the rows the search box picks, to a text file
-function X.downloadKind(kind, pickedOnly, btn)
+function X.downloadLog(kind, pickedOnly, btn)
 	local log = exportLog[kind]
 	if not writefile then
 		out("This executor cannot write files.")
@@ -23400,7 +23401,7 @@ local function makeLogPage(kind)
 			lim.MinTextSize = 9
 			lim.Parent = b
 			b.MouseButton1Click:Connect(function()
-				if kind == "Model" then X.downloadModels(d[2], b) else X.downloadKind(kind, d[2], b) end
+				X.pickFormat(b, kind, function(fmt) X.downloadKind(kind, d[2], b, fmt) end)
 			end)
 		end
 	end
@@ -23522,7 +23523,7 @@ do
 			lim.MinTextSize = 9
 			lim.Parent = b
 			if dd[2] == "selected" then X.sSelBtn = b end
-			b.MouseButton1Click:Connect(function() X.sDownload(dd[2], b) end)
+			b.MouseButton1Click:Connect(function() X.pickFormat(b, X.sKind, function(fmt) X.sDownload(dd[2], b, fmt) end) end)
 		end
 	end
 	lists.Search = newList(page, UDim2.new(0, 0, 0, 120), UDim2.new(1, 0, 1, -120))
@@ -28468,6 +28469,20 @@ function X.nearMine(inst)
 	return (pos - root.Position).Magnitude < 90
 end
 
+X.fxList = { VFX = {}, SFX = {}, OBJ = {} }
+X.fxMap = { VFX = {}, SFX = {}, OBJ = {} }
+function X.fxAdd(kind, key, item)
+	local m = X.fxMap[kind]
+	local e = m[key]
+	if e then
+		e.inst = item.inst
+		return
+	end
+	m[key] = item
+	local l = X.fxList[kind]
+	l[#l + 1] = item
+end
+
 local function logVFX(inst, extra, at)
 	if not Run.alive then return end
 	X.vfxEnforce(inst)
@@ -28485,6 +28500,7 @@ local function logVFX(inst, extra, at)
 	local key = inst.ClassName .. "|" .. inst.Name .. "|" .. tostring(texture)
 	if excludedVFX[key] then return end
 	vfxLabel[key] = inst.ClassName .. ": " .. inst.Name
+	X.fxAdd("VFX", key, { inst = inst, name = inst.Name, path = path, id = tostring(texture), hay = (inst.ClassName .. " " .. inst.Name .. " " .. path .. " " .. tostring(texture)):lower() })
 
 	local okSpec, spec = pcall(K.buildVFXEvent, inst, inst:FindFirstAncestorOfClass("Model"), 0)
 	if okSpec and spec then vfxSpec[key] = spec end
@@ -28682,7 +28698,7 @@ end
 X.modelItems = {}
 X.modelOn = true
 
-function X.modelDownload(insts, label, btn)
+function X.modelDownload(insts, label, btn, noIds)
 	local R = (getgenv and getgenv() or _G).__RPP
 	local save = R and R.Main and R.Main.saveinstance
 	if not save then
@@ -28718,34 +28734,212 @@ function X.modelDownload(insts, label, btn)
 	end
 	local safe = tostring(label):gsub("[^%w_%-]", "_"):sub(1, 40)
 	pcall(function() if makefolder and isfolder and not isfolder("InstanceX") then makefolder("InstanceX") end end)
-	local name = "InstanceX/Model_" .. safe .. "_" .. os.date("%H-%M-%S")
+	local name = "InstanceX/Model_" .. safe .. (noIds and "_noid_" or "_") .. os.date("%H-%M-%S")
 	if btn then K.flash(btn, "Saving...") end
 	task.spawn(function()
-		local ok, res = pcall(save, target, name, { ForceBuiltin = true, Decompile = false, IgnoreDefaultProps = true, RemovePlayerCharacters = false, SafeMode = true })
+		local ok, res = pcall(save, target, name, { ForceBuiltin = true, Decompile = false, IgnoreDefaultProps = true, RemovePlayerCharacters = false, SafeMode = true, NoAssetIds = noIds == true })
 		if #insts > 1 then pcall(function() target:Destroy() end) end
 		out(ok and ("Saved " .. tostring(res or name) .. (capped and " (first 300 objects)" or "")) or ("Could not save: " .. tostring(res)))
 		if btn then K.flash(btn, ok and "Saved" or "Fail") end
 	end)
 end
 
-function X.downloadModels(pickedOnly, btn)
+function X.downloadModels(pickedOnly, btn, fmt)
+	return X.downloadKind("Model", pickedOnly, btn, fmt or "rbxmx_noid")
+end
+
+-- small chooser next to the clicked download button: list or RBXMX
+function X.pickFormat(anchor, kind, cb)
+	if kind == "Anim" then return cb("list") end
+	local opts = { { "List (.txt)", "list" } }
+	if kind == "OBJ" or kind == "Model" then
+		opts[#opts + 1] = { "RBXMX - usable (no IDs)", "rbxmx_noid" }
+		opts[#opts + 1] = { "RBXMX - full (with IDs)", "rbxmx" }
+	else
+		opts[#opts + 1] = { "RBXMX", "rbxmx" }
+	end
+	local gui = anchor:FindFirstAncestorWhichIsA("ScreenGui")
+	if not gui then return cb(opts[1][2]) end
+	if X.fmtPop then pcall(function() X.fmtPop:Destroy() end) X.fmtPop = nil end
+	local W, H = 200, 6 + #opts * 30
+	local f = Instance.new("Frame")
+	f.Name = "IXFormat"
+	f.BackgroundColor3 = Color3.fromRGB(36, 36, 36)
+	f.BorderSizePixel = 0
+	f.ZIndex = 900
+	f.Active = true
+	f.Size = UDim2.fromOffset(W, H)
+	local st = Instance.new("UIStroke")
+	st.Color = Color3.fromRGB(80, 80, 80)
+	st.Parent = f
+	local conn
+	local function close()
+		if conn then conn:Disconnect() conn = nil end
+		pcall(function() f:Destroy() end)
+		if X.fmtPop == f then X.fmtPop = nil end
+	end
+	for i, o in ipairs(opts) do
+		local b = K.newButton(f, o[1], i == 1 and C.btn or C.sel)
+		b.Position = UDim2.fromOffset(5, 3 + (i - 1) * 30)
+		b.Size = UDim2.fromOffset(W - 10, 26)
+		b.ZIndex = 901
+		b.MouseButton1Click:Connect(function()
+			close()
+			cb(o[2])
+		end)
+	end
+	local inset = gui.IgnoreGuiInset and Vector2.zero or game:GetService("GuiService"):GetGuiInset()
+	local ap, as = anchor.AbsolutePosition - inset, anchor.AbsoluteSize
+	local view = gui.AbsoluteSize
+	local x = math.clamp(ap.X, 0, math.max(0, view.X - W))
+	local y = ap.Y - H - 2
+	if y < 0 then y = ap.Y + as.Y + 2 end
+	y = math.clamp(y, 0, math.max(0, view.Y - H))
+	f.Position = UDim2.fromOffset(x, y)
+	f.Parent = gui
+	X.fmtPop = f
+	conn = game:GetService("UserInputService").InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			local pos = Vector2.new(input.Position.X, input.Position.Y)
+			local fp, fs = f.AbsolutePosition, f.AbsoluteSize
+			if not (pos.X >= fp.X and pos.X <= fp.X + fs.X and pos.Y >= fp.Y and pos.Y <= fp.Y + fs.Y) then close() end
+		end
+	end)
+end
+
+-- public / private check for a sound id: public when Roblox hands out the asset's info
+X.accessCache = {}
+function X.soundAccess(idStr)
+	local n = tostring(idStr or ""):match("%d+")
+	if not n then return "PRIVATE" end
+	if X.accessCache[n] then return X.accessCache[n] end
+	local Market = game:GetService("MarketplaceService")
+	local res
+	for _ = 1, 2 do
+		local ok, info = pcall(Market.GetProductInfo, Market, tonumber(n), Enum.InfoType.Asset)
+		if ok and type(info) == "table" then res = "PUBLIC" break end
+		local msg = tostring(info):lower()
+		if msg:find("throttl") or msg:find("too many") or msg:find("http") then task.wait(1) else res = "PRIVATE" break end
+	end
+	res = res or "UNKNOWN"
+	if res ~= "UNKNOWN" then X.accessCache[n] = res end
+	task.wait(0.12)
+	return res
+end
+
+-- list file:  SFX | NAME | LOCATION | ID | PUBLIC or PRIVATE   /   VFX | NAME | LOCATION | ID
+function X.writeList(kind, list, btn, tag)
+	if btn then K.flash(btn, "Working...") end
+	task.spawn(function()
+		local fmtHead = kind == "SFX" and "SFX | NAME | LOCATION | ID | PUBLIC or PRIVATE" or (kind == "VFX" and "VFX | NAME | LOCATION | ID" or (kind .. " | NAME | LOCATION | MESH IDS"))
+		local lines = { string.format("-- Instance X %s list, place %s, %s, %d entries", kind, tostring(game.PlaceId), os.date("%Y-%m-%d %H:%M:%S"), #list), "-- " .. fmtHead, "" }
+		local checked = 0
+		for i, it in ipairs(list) do
+			local nm, loc, id = tostring(it.name or ""), tostring(it.path or ""), tostring(it.id or "")
+			if kind == "SFX" then
+				local acc = "UNKNOWN"
+				if checked < 300 then
+					acc = X.soundAccess(id)
+					checked += 1
+					if checked % 10 == 0 then out(string.format("Checking SFX access %d / %d ...", i, #list)) end
+				end
+				lines[#lines + 1] = string.format("SFX | %s | %s | %s | %s", nm, loc, id, acc)
+			elseif kind == "VFX" then
+				lines[#lines + 1] = string.format("VFX | %s | %s | %s", nm, loc, id)
+			else
+				lines[#lines + 1] = string.format("%s | %s | %s | %s", kind, nm, loc, id ~= "" and id or "-")
+			end
+		end
+		pcall(function() if makefolder and isfolder and not isfolder("InstanceX") then makefolder("InstanceX") end end)
+		local name = "InstanceX/" .. kind .. "_list_" .. tostring(tag) .. "_" .. tostring(game.PlaceId) .. "_" .. os.date("%H-%M-%S") .. ".txt"
+		local ok, err = pcall(writefile, name, Clip.stamp(table.concat(lines, "\n")))
+		out(ok and string.format("Saved %d %s entries to workspace/%s", #list, kind, name) or ("Could not save: " .. tostring(err)))
+		if btn then K.flash(btn, ok and "Saved" or "Fail") end
+	end)
+end
+
+function X.pickItems(kind, pickedOnly)
 	local f = ""
 	if pickedOnly then
-		f = (searchBoxes.Model and searchBoxes.Model.Text or ""):lower()
-		if f == "" then
-			out("Type something in the Model search box first. Picked = every model that matches your search.")
-			return K.flash(btn, "Search first")
-		end
+		f = (searchBoxes[kind] and searchBoxes[kind].Text or ""):lower()
+		if f == "" then return nil, "Type something in the " .. kind .. " search box first. Picked = every row that matches your search." end
 	end
-	local insts = {}
-	for _, it in pairs(X.modelItems) do
-		if f == "" or it.hay:find(f, 1, true) then insts[#insts + 1] = it.inst end
+	local src = {}
+	if kind == "Model" then
+		for _, it in pairs(X.modelItems) do src[#src + 1] = it end
+	else
+		src = X.fxList[kind] or {}
 	end
-	if #insts == 0 then
-		out("No model logged" .. (pickedOnly and " matches that search." or " yet."))
+	local list = {}
+	for _, it in ipairs(src) do
+		if f == "" or it.hay:find(f, 1, true) then list[#list + 1] = it end
+	end
+	return list, nil, f
+end
+
+function X.downloadKind(kind, pickedOnly, btn, fmt)
+	if fmt == nil or kind == "Anim" then return X.downloadLog(kind, pickedOnly, btn) end
+	if not writefile then
+		out("This executor cannot write files.")
+		return K.flash(btn, "No file")
+	end
+	local list, why, f = X.pickItems(kind, pickedOnly)
+	if not list then
+		out(why)
+		return K.flash(btn, "Search first")
+	end
+	if #list == 0 then
+		out("No " .. kind .. " " .. (pickedOnly and "matches that search." or "logged yet."))
 		return K.flash(btn, "None")
 	end
-	X.modelDownload(insts, pickedOnly and ("picked_" .. f) or "all", btn)
+	if fmt == "list" then return X.writeList(kind, list, btn, pickedOnly and "picked" or "all") end
+	local insts = {}
+	for _, it in ipairs(list) do
+		if it.inst then insts[#insts + 1] = it.inst end
+	end
+	X.modelDownload(insts, kind .. (pickedOnly and ("_picked_" .. f) or "_all"), btn, fmt == "rbxmx_noid")
+end
+
+-- one logged entry: list line or RBXMX
+function X.entryDownload(fmt, kind, insts, name, path, id, btn)
+	if fmt == "list" then
+		return X.writeList(kind, { { name = name, path = path, id = id or "" } }, btn, (tostring(name):gsub("[^%w_%-]", "_")))
+	end
+	X.modelDownload(insts, name, btn, fmt == "rbxmx_noid")
+end
+
+-- spawn a copy in front of you (only you see it) so you can look at it
+function X.runModel(inst, btn)
+	if not inst then return end
+	local okC, cl = pcall(function()
+		local was = inst.Archivable
+		inst.Archivable = true
+		local c = inst:Clone()
+		inst.Archivable = was
+		return c
+	end)
+	if not okC or not cl then return btn and K.flash(btn, "Gone") end
+	pcall(function() if X.runClone then X.runClone:Destroy() end end)
+	X.runClone = cl
+	cl:SetAttribute("_LoggerClone", true)
+	local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+	local cf = hrp and (hrp.CFrame * CFrame.new(0, 2, -10)) or CFrame.new(0, 10, 0)
+	pcall(function()
+		if cl:IsA("BasePart") then
+			cl.CFrame = cf
+		elseif cl:IsA("Model") then
+			cl:PivotTo(cf)
+		else
+			local h = cl:FindFirstChild("Handle") or cl:FindFirstChildWhichIsA("BasePart", true)
+			if h then h.CFrame = cf end
+		end
+	end)
+	for _, x in ipairs(cl:GetDescendants()) do
+		if x:IsA("BasePart") then x.Anchored = true x.CanCollide = false end
+	end
+	if cl:IsA("BasePart") then cl.Anchored = true cl.CanCollide = false end
+	cl.Parent = workspace
+	if btn then K.flash(btn, "Spawned") end
 end
 
 function X.watchModel(d)
@@ -28811,9 +29005,10 @@ function X.watchModel(d)
 	local detail = string.format("%s\n%d part(s), %s%s", path, parts, cls, sizeTxt)
 	if #meshList > 0 then detail ..= "\nMesh: " .. table.concat(meshList, ", ") end
 	local key = "model|" .. cls .. "|" .. d.Name .. "|" .. parts .. "|" .. (meshList[1] or "")
-	X.modelItems[key] = { inst = target, name = d.Name, hay = (label .. " " .. detail):lower() }
+	X.modelItems[key] = { inst = target, name = d.Name, path = path, id = table.concat(meshList, ", "), hay = (label .. " " .. detail):lower() }
 	local actions = {
-		act("Download", function(btn) X.modelDownload({ target }, d.Name, btn) end, C.green, 1, 1.4),
+		act("Download", function(btn) X.pickFormat(btn, "Model", function(fmt) X.entryDownload(fmt, "Model", { target }, d.Name, path, meshList[1], btn) end) end, C.green, 1, 1.4),
+		act("Run", function(btn) X.runModel(target, btn) end, C.sel, 1, 1),
 		copyAct("Path", function() return path end, "the path", 1),
 		copyAct("Name", function() return d.Name end, "the name", 1),
 	}
@@ -28829,6 +29024,7 @@ function X.logObj(d)
 	local nparts = #ev.spec.parts
 	local key = "obj|" .. d.ClassName .. "|" .. d.Name .. "|" .. nparts
 	local label = (ev.dummy and "Dummy: " or "Object: ") .. d.Name
+	X.fxAdd("OBJ", key, { inst = d, name = d.Name, path = K.shortPath(d), id = "", hay = (label .. " " .. K.shortPath(d)):lower() })
 	local function script() return K.genStandaloneFX({ ev }, "OBJ " .. d.Name) end
 	local detail = string.format("%s\n%d part(s), %s%s", K.shortPath(d), nparts, d.ClassName, ev.dummy and ", has a Humanoid" or "")
 	local actions = {
@@ -29001,6 +29197,7 @@ local function logSFX(s, at)
 	local id = s.SoundId
 	if excludedSFX[id] then return end
 	sfxLabel[id] = s.Name
+	X.fxAdd("SFX", id, { inst = s, name = s.Name, path = K.shortPath(s), id = id, hay = (s.Name .. " " .. K.shortPath(s) .. " " .. id):lower() })
 
 	local okSpec, spec = pcall(K.buildSFXEvent, s, nil, 0)
 	if okSpec and spec then sfxSpec[id] = spec end
@@ -29497,7 +29694,8 @@ function X.addObjRow(e)
 	local title = e.class .. ": " .. e.name
 	local detail = e.path .. "\n" .. ((e.id ~= "" and e.id) or (isM and "(model)" or "(no mesh id)")) .. ((e.count or 1) > 1 and ("\nFound " .. e.count .. " times in the game") or "")
 	local actions = {
-		act("Download", function(btn) X.modelDownload({ e.inst }, e.name, btn) end, C.green, 1, 1.4),
+		act("Download", function(btn) X.pickFormat(btn, e.kind, function(fmt) X.entryDownload(fmt, e.kind, { e.inst }, e.name, e.path, e.id, btn) end) end, C.green, 1, 1.4),
+		act("Run", function(btn) X.runModel(e.inst, btn) end, C.sel, 1, 1),
 		copyAct("Path", function() return e.path end, "the path", 1),
 		copyAct("Name", function() return e.name end, "the name", 1),
 	}
@@ -29547,7 +29745,7 @@ function X.kindWord(kind)
 end
 
 -- download what is shown, what is picked, or everything of this kind (straight from the scan, nothing has to be drawn first)
-function X.sDownload(mode, btn)
+function X.sDownload(mode, btn, fmt)
 	if not writefile then
 		out("This executor cannot write files.")
 		return K.flash(btn, "No file")
@@ -29571,27 +29769,29 @@ function X.sDownload(mode, btn)
 		out(mode == "selected" and "Tap rows to pick them first." or "Nothing to download.")
 		return K.flash(btn, "None")
 	end
-	local lines = { string.format("-- Instance X search %s (%s), place %s, %s, %d entries", kind, mode, tostring(game.PlaceId), os.date("%Y-%m-%d %H:%M:%S"), #list), "" }
+	if kind ~= "Anim" then
+		if fmt and fmt ~= "list" then
+			local insts = {}
+			for _, e in ipairs(list) do
+				if e.inst and e.inst.Parent then insts[#insts + 1] = e.inst end
+			end
+			if #insts == 0 then
+				out("Those objects are not in the game right now, so there is nothing to put in an RBXMX. Use List instead.")
+				return K.flash(btn, "Gone")
+			end
+			return X.modelDownload(insts, "search_" .. kind .. "_" .. mode, btn, fmt == "rbxmx_noid")
+		end
+		return X.writeList(kind, list, btn, "search_" .. mode)
+	end
+	local lines = { string.format("-- Instance X search Anim (%s), place %s, %s, %d entries", mode, tostring(game.PlaceId), os.date("%Y-%m-%d %H:%M:%S"), #list), "" }
 	for i, e in ipairs(list) do
-		lines[#lines + 1] = string.format("[%d] %s%s\n%s\n%s\n", i, (kind ~= "Anim") and (tostring(e.class) .. ": ") or "", tostring(e.name), tostring(e.id or ""), tostring(e.path or ""))
+		lines[#lines + 1] = string.format("[%d] %s\n%s\n%s\n", i, tostring(e.name), tostring(e.id or ""), tostring(e.path or ""))
 	end
 	pcall(function() if makefolder and isfolder and not isfolder("InstanceX") then makefolder("InstanceX") end end)
-	local name = "InstanceX/Search_" .. kind .. "_" .. mode .. "_" .. tostring(game.PlaceId) .. "_" .. os.date("%H-%M-%S") .. ".txt"
+	local name = "InstanceX/Search_Anim_" .. mode .. "_" .. tostring(game.PlaceId) .. "_" .. os.date("%H-%M-%S") .. ".txt"
 	local ok, err = pcall(writefile, name, Clip.stamp(table.concat(lines, "\n")))
-	if ok then
-		out(string.format("Saved %d %s entries to workspace/%s", #list, kind, name))
-		K.flash(btn, "Saved")
-	else
-		out("Could not save: " .. tostring(err))
-		return K.flash(btn, "Fail")
-	end
-	if kind == "OBJ" or kind == "Model" then
-		local insts = {}
-		for _, e in ipairs(list) do
-			if e.inst and e.inst.Parent then insts[#insts + 1] = e.inst end
-		end
-		if #insts > 0 then X.modelDownload(insts, "search_" .. kind .. "_" .. mode, nil) end
-	end
+	out(ok and string.format("Saved %d Anim entries to workspace/%s", #list, name) or ("Could not save: " .. tostring(err)))
+	K.flash(btn, ok and "Saved" or "Fail")
 end
 
 function X.more()
