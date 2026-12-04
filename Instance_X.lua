@@ -20710,6 +20710,17 @@ function K.mountStr(m)
 	)
 end
 
+-- long sequences are written one keypoint per line so the script reads cleanly
+function K.prettyVal(v)
+	v = tostring(v)
+	local head = v:match("^(NumberSequence%.new%(%{)") or v:match("^(ColorSequence%.new%(%{)")
+	if not head then return v end
+	local pts = {}
+	for kp in v:gmatch("%w+Keypoint%.new%b()") do pts[#pts + 1] = kp end
+	if #pts <= 3 then return v end
+	return head .. "\\n\\t\\t\\t" .. table.concat(pts, ",\\n\\t\\t\\t") .. ",\\n\\t\\t})"
+end
+
 function K.evStr(ev)
 	local L = {}
 	local head = { "t = " .. K.g(ev.t or 0), string.format("kind = %q", ev.kind) }
@@ -20748,7 +20759,7 @@ function K.evStr(ev)
 	end
 	L[#L + 1] = "\tprops = {"
 	for _, kv in ipairs(ev.props) do
-		L[#L + 1] = string.format("\t\t{%q, %s},", kv[1], kv[2])
+		L[#L + 1] = string.format("\t\t{%q, %s},", kv[1], K.prettyVal(kv[2]))
 	end
 	L[#L + 1] = "\t} }"
 	return table.concat(L, "\n")
@@ -20762,9 +20773,13 @@ function K.genFXBlock(events)
 	add("task.spawn(function()")
 	add("\tlocal ok, err = pcall(function()")
 	add("\t\tlocal FX = {")
+	local count = 0
 	for _, ev in ipairs(events) do
 		if not (ev.kind == "cam" and #(ev.cam or {}) < 2) and not (ev.kind == "obj" and not ev.spec) and not (ev.kind == "gui" and not ev.gui) then
+			count = count + 1
+			add(string.format("\t\t\t-- [%d] %s %s \"%s\"  (starts at %.2fs)", count, string.upper(tostring(ev.kind)), tostring(ev.class or ""), tostring(ev.name or ""), tonumber(ev.t) or 0))
 			add(K.indentLines(K.evStr(ev), "\t\t\t") .. ",")
+			add("")
 		end
 	end
 	add("\t\t}")
@@ -26612,6 +26627,7 @@ local function sample(a, t, out)
 end
 
 local active = {}
+local base = {}
 local function play(group, key, loop)
 	local a = ANIMS[key]
 	if not a then return end
@@ -26632,9 +26648,19 @@ conn = RunService.Heartbeat:Connect(function(dt)
 	for g, st in pairs(active) do
 		st.t = st.t + dt
 		if st.t > st.a.len then
-			if st.loop then st.t = st.t % st.a.len else active[g] = nil end
+			if st.loop then
+				st.t = st.t % st.a.len
+			elseif base[g] and ANIMS[base[g]] and ANIMS[base[g]] ~= st.a then
+				-- a one-shot move ended: back to the idle that loops
+				local b = ANIMS[base[g]]
+				prep(b)
+				active[g] = { a = b, t = 0, loop = true }
+			else
+				active[g] = nil
+			end
 		end
-		if active[g] then sample(st.a, math.min(st.t, st.a.len), out) end
+		local cur = active[g]
+		if cur then sample(cur.a, math.min(cur.t, cur.a.len), out) end
 	end
 	for name, list in pairs(jointsOf) do
 		local cf = out[name] or CFrame.new()
@@ -26725,13 +26751,30 @@ do
 	stopAll.MouseButton1Click:Connect(function() stop() end)
 end
 
+local function isMoveName(nm)
+	nm = nm:lower()
+	for _, w in ipairs({ "walk", "run", "sprint", "fall", "jump", "climb", "swim", "land", "death", "dead" }) do
+		if nm:find(w, 1, true) then return true end
+	end
+	return false
+end
 for _, g in ipairs(GROUPS) do
 	local pick
 	for _, it in ipairs(g.items) do
 		if it.name:lower():find("idle", 1, true) then pick = it break end
 	end
+	if not pick then
+		-- nothing is called idle: take a looping animation that is not a walk / run / fall style move
+		for _, it in ipairs(g.items) do
+			local a = ANIMS[it.key]
+			if a and a.looped and not isMoveName(it.name) then pick = it break end
+		end
+	end
 	if not pick and g.name == "Character" then pick = g.items[1] end
-	if pick then play(g.name, pick.key) end
+	if pick then
+		base[g.name] = pick.key
+		play(g.name, pick.key, true)
+	end
 end
 
 model.Destroying:Connect(function()
@@ -28487,6 +28530,7 @@ function X.fxAdd(kind, key, item)
 		e.inst = item.inst
 		return
 	end
+	item.at = os.clock()
 	m[key] = item
 	local l = X.fxList[kind]
 	l[#l + 1] = item
@@ -28512,7 +28556,10 @@ local function logVFX(inst, extra, at)
 	X.fxAdd("VFX", key, { inst = inst, name = inst.Name, path = path, id = tostring(texture), hay = (inst.ClassName .. " " .. inst.Name .. " " .. path .. " " .. tostring(texture)):lower() })
 
 	local okSpec, spec = pcall(K.buildVFXEvent, inst, inst:FindFirstAncestorOfClass("Model"), 0)
-	if okSpec and spec then vfxSpec[key] = spec end
+	if okSpec and spec then
+		vfxSpec[key] = spec
+		if X.fxMap.VFX[key] then X.fxMap.VFX[key].spec = spec end
+	end
 	local function script() return K.genStandaloneFX({ vfxSpec[key] }, "VFX " .. vfxLabel[key]) end
 
 	local copyText = (texture ~= "" and texture) or (inst.ClassName .. " @ " .. path)
@@ -28707,7 +28754,62 @@ end
 X.modelItems = {}
 X.modelOn = true
 
-function X.modelDownload(insts, label, btn, noIds)
+-- runs fn on every item with several workers at once; they share one bigger time slice per frame, so long lists finish much faster
+function X.parallelMap(items, fn, workers)
+	local n = #items
+	local nextI, running = 0, 0
+	local frameStart = os.clock()
+	local function worker()
+		while true do
+			nextI += 1
+			local i = nextI
+			if i > n then break end
+			pcall(fn, items[i], i)
+			if os.clock() - frameStart > 0.035 then
+				task.wait()
+				frameStart = os.clock()
+			end
+		end
+		running -= 1
+	end
+	for _ = 1, math.min(workers or 6, math.max(n, 1)) do
+		running += 1
+		task.spawn(worker)
+	end
+	while running > 0 do task.wait() end
+end
+
+-- file names: All_VFX_from_<game name>  /  12_VFX_from_<game name>
+function X.gameName()
+	if X.gname then return X.gname end
+	local nm
+	pcall(function() nm = game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId).Name end)
+	if not nm or nm == "" then pcall(function() nm = game.Name end) end
+	local clean = tostring(nm or "Game"):gsub("[^%w%s%-_]", "")
+	clean = clean:gsub("%s+", "_"):sub(1, 40)
+	if clean == "" or clean:match("^_+$") then clean = "Game" end
+	X.gname = clean
+	return clean
+end
+function X.fileBase(kind, count, isAll)
+	pcall(function() if makefolder and isfolder and not isfolder("InstanceX") then makefolder("InstanceX") end end)
+	return string.format("InstanceX/%s_%s_from_%s", isAll and "All" or tostring(count), kind, X.gameName())
+end
+function X.uniquePath(base, ext)
+	local path = base .. ext
+	if isfile then
+		local n = 2
+		while true do
+			local okF, has = pcall(isfile, path)
+			if not (okF and has) then break end
+			path = string.format("%s (%d)%s", base, n, ext)
+			n += 1
+		end
+	end
+	return path
+end
+
+function X.modelDownload(insts, label, btn, noIds, kind, isAll)
 	local R = (getgenv and getgenv() or _G).__RPP
 	local save = R and R.Main and R.Main.saveinstance
 	if not save then
@@ -28725,16 +28827,23 @@ function X.modelDownload(insts, label, btn, noIds)
 		target = Instance.new("Folder")
 		target.Name = "InstanceX_Models"
 		local n = 0
-		for _, it in ipairs(insts) do
-			if n >= 5000 then capped = true break end
-			local okC, cl = pcall(function()
-				local was = it.Archivable
-				it.Archivable = true
-				local c = it:Clone()
-				it.Archivable = was
-				return c
-			end)
-			if okC and cl then cl.Parent = target n += 1 end
+		local use = {}
+		for i, it in ipairs(insts) do
+			if i > 5000 then capped = true break end
+			use[#use + 1] = it
+		end
+		local clones = {}
+		X.parallelMap(use, function(it, i)
+			local was = it.Archivable
+			it.Archivable = true
+			clones[i] = it:Clone()
+			it.Archivable = was
+		end, 6)
+		for i = 1, #use do
+			if clones[i] then
+				clones[i].Parent = target
+				n += 1
+			end
 		end
 		if n == 0 then
 			out("Nothing to download (those objects are gone from the game).")
@@ -28743,7 +28852,13 @@ function X.modelDownload(insts, label, btn, noIds)
 	end
 	local safe = tostring(label):gsub("[^%w_%-]", "_"):sub(1, 40)
 	pcall(function() if makefolder and isfolder and not isfolder("InstanceX") then makefolder("InstanceX") end end)
-	local name = "InstanceX/Model_" .. safe .. (noIds and "_noid_" or "_") .. os.date("%H-%M-%S")
+	local name
+	if kind then
+		local pth = X.uniquePath(X.fileBase(kind, #insts, isAll) .. (noIds and "_noids" or ""), ".rbxmx")
+		name = pth:sub(1, #pth - 6)
+	else
+		name = "InstanceX/Model_" .. safe .. (noIds and "_noid_" or "_") .. os.date("%H-%M-%S")
+	end
 	if btn then K.flash(btn, "Saving...") end
 	task.spawn(function()
 		local ok, res = pcall(save, target, name, { ForceBuiltin = true, Decompile = false, IgnoreDefaultProps = true, RemovePlayerCharacters = false, SafeMode = false, Turbo = true, NoAssetIds = noIds == true })
@@ -28760,7 +28875,7 @@ end
 -- small chooser next to the clicked download button: list or RBXMX
 function X.pickFormat(anchor, kind, cb)
 	if kind == "Anim" then return cb("list") end
-	local opts = { { "List (.txt)", "list" } }
+	local opts = { { kind == "Model" and "List (.txt)" or "List + usable script (.lua)", "list" } }
 	if kind == "OBJ" or kind == "Model" then
 		opts[#opts + 1] = { "RBXMX - usable (no IDs)", "rbxmx_noid" }
 		opts[#opts + 1] = { "RBXMX - full (with IDs)", "rbxmx" }
@@ -28880,28 +28995,94 @@ end
 function X.writeList(kind, list, btn, tag)
 	if btn then K.flash(btn, "Working...") end
 	task.spawn(function()
-		local fmtHead = kind == "SFX" and "SFX | NAME | LOCATION | ID | PUBLIC or PRIVATE" or (kind == "VFX" and "VFX | NAME | LOCATION | ID" or (kind .. " | NAME | LOCATION | MESH IDS"))
-		local lines = { string.format("-- Instance X %s list, place %s, %s, %d entries", kind, tostring(game.PlaceId), os.date("%Y-%m-%d %H:%M:%S"), #list), "-- " .. fmtHead, "" }
-		if kind == "SFX" then
-			local ids = {}
-			for _, it in ipairs(list) do ids[#ids + 1] = it.id end
-			X.soundAccessBatch(ids, function(d, t) out(string.format("Checking SFX access %d / %d ...", d, t)) end)
+		local isAll = tag == "all" or tag == "search_all"
+		local gname = X.gameName()
+		local usable = kind == "VFX" or kind == "SFX" or kind == "OBJ"
+		local idTitle = (kind == "VFX" or kind == "SFX") and "ID" or "MESH IDS"
+		local function cell(v, n)
+			v = tostring(v):gsub("%s+", " ")
+			if #v > n then v = v:sub(1, n - 2) .. ".." end
+			return v .. string.rep(" ", n - #v)
 		end
+		local nw, lw = 4, 8
 		for _, it in ipairs(list) do
-			local nm, loc, id = tostring(it.name or ""), tostring(it.path or ""), tostring(it.id or "")
-			if kind == "SFX" then
-				local n = id:match("%d+")
-				lines[#lines + 1] = string.format("SFX | %s | %s | %s | %s", nm, loc, id, (n and X.accessCache[n]) or "UNKNOWN")
-			elseif kind == "VFX" then
-				lines[#lines + 1] = string.format("VFX | %s | %s | %s", nm, loc, id)
-			else
-				lines[#lines + 1] = string.format("%s | %s | %s | %s", kind, nm, loc, id ~= "" and id or "-")
+			nw = math.max(nw, math.min(#tostring(it.name or ""), 30))
+			lw = math.max(lw, math.min(#tostring(it.path or ""), 56))
+		end
+		local bar = "-- " .. string.rep("=", 78)
+		local thin = "-- " .. string.rep("-", 78)
+		local lines = {
+			bar,
+			string.format("--  Instance X  %s  from  %s", kind, gname),
+			string.format("--  place %s    %s    %d entr%s", tostring(game.PlaceId), os.date("%Y-%m-%d %H:%M:%S"), #list, #list == 1 and "y" or "ies"),
+			bar,
+			string.format("--  %3s  %s  %s  %s", "#", cell("NAME", nw), cell("LOCATION", lw), idTitle),
+			thin,
+		}
+		for i, it in ipairs(list) do
+			local id = tostring(it.id or "")
+			if id == "" and kind ~= "VFX" and kind ~= "SFX" then id = "-" end
+			lines[#lines + 1] = string.format("--  %3d  %s  %s  %s", i, cell(it.name or "", nw), cell(it.path or "", lw), id)
+		end
+		lines[#lines + 1] = bar
+		if usable then
+			lines[#lines + 1] = "--  SCRIPT   rebuilds every effect from its properties and replays them in the order they were seen"
+			lines[#lines + 1] = "--           (works on the client in any game, no original instance needed)"
+			lines[#lines + 1] = bar
+			lines[#lines + 1] = ""
+		end
+
+		-- usable version: every effect rebuilt from its properties (same script as the Copy button), replayed in the order and spacing it was seen
+		local script
+		if usable then
+			local function specOf(it)
+				if it.spec then return it.spec end
+				if not it.inst then return nil end
+				local ok, sp
+				if kind == "VFX" then
+					ok, sp = pcall(K.buildVFXEvent, it.inst, it.inst:FindFirstAncestorOfClass("Model"), 0)
+				elseif kind == "SFX" then
+					ok, sp = pcall(K.buildSFXEvent, it.inst, nil, 0)
+				else
+					ok, sp = pcall(K.buildObjEvent, it.inst, nil, 0)
+				end
+				return ok and sp or nil
+			end
+			local sorted = {}
+			for i, it in ipairs(list) do
+				it.order = it.at or i
+				sorted[#sorted + 1] = it
+			end
+			table.sort(sorted, function(x, y) return x.order < y.order end)
+			if #sorted > 3000 then
+				for i = #sorted, 3001, -1 do sorted[i] = nil end
+			end
+			-- several effects are built at the same time
+			local specs = {}
+			X.parallelMap(sorted, function(it, i) specs[i] = specOf(it) end, 6)
+			local events, tcur, prev = {}, 0, nil
+			for i, it in ipairs(sorted) do
+				local sp = specs[i]
+				if sp then
+					if prev then tcur = tcur + math.min(math.max(it.order - prev, 0), 1.5) end
+					prev = it.order
+					local e = table.clone(sp)
+					e.t = tcur
+					events[#events + 1] = e
+				end
+			end
+			if #events > 0 then
+				local okG, code = pcall(K.genStandaloneFX, events, string.format("%s  %s  (%d effects, replayed in order)", kind, gname, #events))
+				if okG then script = code end
 			end
 		end
-		pcall(function() if makefolder and isfolder and not isfolder("InstanceX") then makefolder("InstanceX") end end)
-		local name = "InstanceX/" .. kind .. "_list_" .. tostring(tag) .. "_" .. tostring(game.PlaceId) .. "_" .. os.date("%H-%M-%S") .. ".txt"
-		local ok, err = pcall(writefile, name, Clip.stamp(table.concat(lines, "\n")))
-		out(ok and string.format("Saved %d %s entries to workspace/%s", #list, kind, name) or ("Could not save: " .. tostring(err)))
+
+		local text = table.concat(lines, "\n")
+		if script then text = text .. "\n\n" .. script end
+		local base = X.fileBase(kind, #list, isAll)
+		local path = X.uniquePath(base, usable and ".lua" or ".txt")
+		local ok, err = pcall(writefile, path, Clip.stamp(text))
+		out(ok and string.format("Saved %d %s entries to workspace/%s%s", #list, kind, path, (usable and not script) and " (list only: nothing could be rebuilt)" or "") or ("Could not save: " .. tostring(err)))
 		if btn then K.flash(btn, ok and "Saved" or "Fail") end
 	end)
 end
@@ -28945,15 +29126,15 @@ function X.downloadKind(kind, pickedOnly, btn, fmt)
 	for _, it in ipairs(list) do
 		if it.inst then insts[#insts + 1] = it.inst end
 	end
-	X.modelDownload(insts, kind .. (pickedOnly and ("_picked_" .. f) or "_all"), btn, fmt == "rbxmx_noid")
+	X.modelDownload(insts, kind .. (pickedOnly and ("_picked_" .. f) or "_all"), btn, fmt == "rbxmx_noid", kind, not pickedOnly)
 end
 
 -- one logged entry: list line or RBXMX
 function X.entryDownload(fmt, kind, insts, name, path, id, btn)
 	if fmt == "list" then
-		return X.writeList(kind, { { name = name, path = path, id = id or "" } }, btn, (tostring(name):gsub("[^%w_%-]", "_")))
+		return X.writeList(kind, { { name = name, path = path, id = id or "", inst = insts and insts[1] } }, btn, (tostring(name):gsub("[^%w_%-]", "_")))
 	end
-	X.modelDownload(insts, name, btn, fmt == "rbxmx_noid")
+	X.modelDownload(insts, name, btn, fmt == "rbxmx_noid", kind, false)
 end
 
 -- spawn a copy in front of you (only you see it) so you can look at it
@@ -29072,7 +29253,7 @@ function X.logObj(d)
 	local nparts = #ev.spec.parts
 	local key = "obj|" .. d.ClassName .. "|" .. d.Name .. "|" .. nparts
 	local label = (ev.dummy and "Dummy: " or "Object: ") .. d.Name
-	X.fxAdd("OBJ", key, { inst = d, name = d.Name, path = K.shortPath(d), id = "", hay = (label .. " " .. K.shortPath(d)):lower() })
+	X.fxAdd("OBJ", key, { inst = d, name = d.Name, path = K.shortPath(d), id = "", spec = ev, hay = (label .. " " .. K.shortPath(d)):lower() })
 	local function script() return K.genStandaloneFX({ ev }, "OBJ " .. d.Name) end
 	local detail = string.format("%s\n%d part(s), %s%s", K.shortPath(d), nparts, d.ClassName, ev.dummy and ", has a Humanoid" or "")
 	local actions = {
@@ -29248,7 +29429,10 @@ local function logSFX(s, at)
 	X.fxAdd("SFX", id, { inst = s, name = s.Name, path = K.shortPath(s), id = id, hay = (s.Name .. " " .. K.shortPath(s) .. " " .. id):lower() })
 
 	local okSpec, spec = pcall(K.buildSFXEvent, s, nil, 0)
-	if okSpec and spec then sfxSpec[id] = spec end
+	if okSpec and spec then
+		sfxSpec[id] = spec
+		if X.fxMap.SFX[id] then X.fxMap.SFX[id].spec = spec end
+	end
 	local function script() return K.genStandaloneFX({ sfxSpec[id] }, "SFX " .. (sfxLabel[id] or id)) end
 
 	local detail = string.format(
@@ -29827,7 +30011,7 @@ function X.sDownload(mode, btn, fmt)
 				out("Those objects are not in the game right now, so there is nothing to put in an RBXMX. Use List instead.")
 				return K.flash(btn, "Gone")
 			end
-			return X.modelDownload(insts, "search_" .. kind .. "_" .. mode, btn, fmt == "rbxmx_noid")
+			return X.modelDownload(insts, "search_" .. kind .. "_" .. mode, btn, fmt == "rbxmx_noid", kind, mode == "all")
 		end
 		return X.writeList(kind, list, btn, "search_" .. mode)
 	end
@@ -44119,7 +44303,7 @@ do
 	local UIS = game:GetService("UserInputService")
 	local RS = game:GetService("RunService")
 	local lpl = Players.LocalPlayer
-	local LIVE = { anims = {}, order = {}, m1 = {}, sessions = {}, clickT = 0, clickRig = false, on = true, sounds = 0, vfx = 0, tpl = 0, rigs = {}, emitQ = {}, hooked = false }
+	local LIVE = { anims = {}, order = {}, m1 = {}, sessions = {}, clickT = 0, clickRig = false, on = true, sounds = 0, vfx = 0, tpl = 0, rigs = {}, followers = {}, emitQ = {}, hooked = false }
 	L.live = LIVE
 	local VFXC = { ParticleEmitter = true, Beam = true, Trail = true, Fire = true, Smoke = true, Sparkles = true, Highlight = true, PointLight = true, SpotLight = true, SurfaceLight = true }
 	local hooked = setmetatable({}, { __mode = "k" })
@@ -44250,6 +44434,90 @@ do
 						local okP, piv = pcall(function() return cl:GetPivot() end)
 						LIVE.avatar = { clone = cl, rel = okP and hrp.CFrame:ToObjectSpace(piv) or CFrame.new(), src = ch, t = os.clock() }
 					end
+				end
+			end
+		end
+	end)
+
+	-- ===== things that follow the body without being part of it: a transformation the game draws outside the character =====
+	task.spawn(function()
+		local track, prevCF, nFollow, tickNo = {}, nil, 0, 0
+		local provenParent = {}
+		local op = OverlapParams.new()
+		op.FilterType = Enum.RaycastFilterType.Exclude
+		local function topOf(part)
+			local top, cur = part, part.Parent
+			while cur and cur ~= workspace and cur:IsA("Model") do
+				top = cur
+				cur = cur.Parent
+			end
+			return top
+		end
+		local function snapshot(top, st, rel)
+			local size = top:IsA("BasePart") and 0 or #top:GetDescendants()
+			if size > 3000 then return end
+			local cl = cloneAll(top)
+			if not cl then return end
+			if st.snap and st.snap.clone then pcall(function() st.snap.clone:Destroy() end) else nFollow += 1 end
+			st.snap = { clone = cl, rel = rel, t = os.clock() }
+			LIVE.followers[top] = st.snap
+		end
+		while S.alive do
+			task.wait(0.25)
+			tickNo += 1
+			local ch = char()
+			local root = ch and (ch:FindFirstChild("HumanoidRootPart") or ch.PrimaryPart)
+			if LIVE.on and root then
+				local moved = prevCF ~= nil and ((root.Position - prevCF.Position).Magnitude > 0.4 or (root.CFrame.LookVector - prevCF.LookVector).Magnitude > 0.08)
+				prevCF = root.CFrame
+				local ex = { ch }
+				for _, pl in ipairs(Players:GetPlayers()) do
+					if pl.Character and pl.Character ~= ch then ex[#ex + 1] = pl.Character end
+				end
+				op.FilterDescendantsInstances = ex
+				local okQ, parts = pcall(function() return workspace:GetPartBoundsInRadius(root.Position, 40, op) end)
+				local seen = {}
+				if okQ then
+					for _, part in ipairs(parts) do
+						if not part:IsA("Terrain") and part.Transparency < 0.9 and part.Size.Magnitude < 200 then
+							local top = topOf(part)
+							if not top:IsA("Terrain") and not top:IsDescendantOf(ch) then seen[top] = true end
+						end
+					end
+				end
+				local n = 0
+				for top in pairs(seen) do
+					n += 1
+					if n > 150 then break end
+					local okP, piv = pcall(function() return top:IsA("BasePart") and top.CFrame or top:GetPivot() end)
+					if okP then
+						local rel = root.CFrame:ToObjectSpace(piv)
+						local st = track[top]
+						if st then st.last = tickNo end
+						if not st then
+							track[top] = { rel = rel, hits = 0, last = tickNo }
+						else
+							if moved then
+								if (rel.Position - st.rel.Position).Magnitude < 0.8 then
+									st.hits += 1
+								else
+									st.hits = 0
+								end
+								st.rel = rel
+							end
+							local par = top.Parent
+							local proven = st.hits >= 2
+							if proven and par and par ~= workspace then provenParent[par] = tickNo end
+							-- a piece next to one that follows the body, in the same container, belongs to the body too (the other arm ...)
+							local sibling = par and par ~= workspace and provenParent[par] and tickNo - provenParent[par] < 240
+							if (proven or sibling) and (not st.snap or os.clock() - st.snap.t > 20) and nFollow < 150 then
+								snapshot(top, st, rel)
+							end
+						end
+					end
+				end
+				for top in pairs(track) do
+					if not top.Parent or tickNo - (track[top].last or tickNo) > 20 then track[top] = nil end
 				end
 			end
 		end
@@ -44454,6 +44722,13 @@ do
 			entry.tpl = c
 			entry.emit = nil
 			entry.rootName, entry.rootClass = root.Name, root.ClassName
+			-- where it sat next to the body, and whether it is still there a few seconds later (a lasting body part, not a short effect)
+			local rp = ch:FindFirstChild("HumanoidRootPart") or ch.PrimaryPart
+			if rp then
+				local okR, relCF = pcall(function() return rp.CFrame:ToObjectSpace(c:IsA("BasePart") and c.CFrame or c:GetPivot()) end)
+				if okR and relCF.Position.Magnitude <= 60 then entry.rel = relCF end
+			end
+			task.delay(4, function() if root.Parent then entry.keep = true end end)
 			e.nTpl = (e.nTpl or 0) + 1
 			LIVE.tpl += 1
 		end
@@ -44708,6 +44983,7 @@ local function sample(a, t, out)
 end
 
 local active = {}
+local base = {}
 local runFx
 local fxAll, fxOn = true, {}
 local function play(group, key, loop)
@@ -44736,9 +45012,19 @@ conn = RunService.Heartbeat:Connect(function(dt)
 	for g, st in pairs(active) do
 		st.t = st.t + dt
 		if st.t > st.a.len then
-			if st.loop then st.t = st.t % st.a.len else active[g] = nil end
+			if st.loop then
+				st.t = st.t % st.a.len
+			elseif base[g] and ANIMS[base[g]] and ANIMS[base[g]] ~= st.a then
+				-- a one-shot move ended: back to the idle that loops
+				local b = ANIMS[base[g]]
+				prep(b)
+				active[g] = { a = b, t = 0, loop = true }
+			else
+				active[g] = nil
+			end
 		end
-		if active[g] then sample(st.a, math.min(st.t, st.a.len), out) end
+		local cur = active[g]
+		if cur then sample(cur.a, math.min(cur.t, cur.a.len), out) end
 	end
 	for name, list in pairs(jointsOf) do
 		local cf = out[name] or CFrame.new()
@@ -44800,7 +45086,27 @@ local function frontCF()
 	local ok, cf = pcall(function() return model:GetPivot() end)
 	return (ok and cf or CFrame.new()) * CFrame.new(0, 0, -8)
 end
-local function spawnClone(tpl, autoRemove)
+local function placeCF(rel)
+	if rel then
+		local rp = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
+		if rp then return rp.CFrame * rel end
+	end
+	return frontCF()
+end
+local follow, keepOf = {}, {}
+RunService.Heartbeat:Connect(function()
+	local rp = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
+	if not rp then return end
+	for i = #follow, 1, -1 do
+		local f = follow[i]
+		if not f.top.Parent then
+			table.remove(follow, i)
+		else
+			pcall(function() f.top:PivotTo(rp.CFrame * f.rel) end)
+		end
+	end
+end)
+local function spawnClone(tpl, autoRemove, rel, keep)
 	local okC, c = pcall(function()
 		local was = tpl.Archivable
 		tpl.Archivable = true
@@ -44817,11 +45123,11 @@ local function spawnClone(tpl, autoRemove)
 		holder.CanCollide = false
 		holder.Transparency = 1
 		holder.Size = Vector3.new(1, 1, 1)
-		holder.CFrame = frontCF()
+		holder.CFrame = placeCF(rel)
 		c.Parent = holder
 		top = holder
 	else
-		pcall(function() c:PivotTo(frontCF()) end)
+		pcall(function() c:PivotTo(placeCF(rel)) end)
 	end
 	for _, d in ipairs(top:GetDescendants()) do
 		if d:IsA("BasePart") then
@@ -44836,6 +45142,12 @@ local function spawnClone(tpl, autoRemove)
 	if top:IsA("BasePart") then
 		top.Anchored = true
 		top.CanCollide = false
+	end
+	if keep and rel and top:IsA("PVInstance") then
+		-- a lasting body part (arms ...): one copy per template, it follows the body and stays until Stop all
+		if keepOf[tpl] then pcall(function() keepOf[tpl]:Destroy() end) end
+		keepOf[tpl] = top
+		follow[#follow + 1] = { top = top, rel = rel }
 	end
 	top.Parent = workspace
 	spawned[#spawned + 1] = top
@@ -44922,7 +45234,7 @@ local function playVfx(v)
 		end
 	elseif v.tpl then
 		local tpl = fxTpl[v.tpl]
-		if tpl then spawnClone(tpl, true) end
+		if tpl then spawnClone(tpl, not v.keep, v.rel, v.keep) end
 	end
 end
 runFx = function(key, force)
@@ -45271,13 +45583,30 @@ do
 	showTab("Animations")
 end
 
+local function isMoveName(nm)
+	nm = nm:lower()
+	for _, w in ipairs({ "walk", "run", "sprint", "fall", "jump", "climb", "swim", "land", "death", "dead" }) do
+		if nm:find(w, 1, true) then return true end
+	end
+	return false
+end
 for _, g in ipairs(GROUPS) do
 	local pick
 	for _, it in ipairs(g.items) do
 		if it.name:lower():find("idle", 1, true) then pick = it break end
 	end
+	if not pick then
+		-- nothing is called idle: take a looping animation that is not a walk / run / fall style move
+		for _, it in ipairs(g.items) do
+			local a = ANIMS[it.key]
+			if a and a.looped and not isMoveName(it.name) then pick = it break end
+		end
+	end
 	if not pick and g.name == "Character" then pick = g.items[1] end
-	if pick then play(g.name, pick.key) end
+	if pick then
+		base[g.name] = pick.key
+		play(g.name, pick.key, true)
+	end
 end
 
 model.Destroying:Connect(function()
@@ -45705,7 +46034,10 @@ end
 								end
 								vfx[#vfx + 1] = string.format("{t=%s,p=%d%s}", num(v.t), pi, v.emit and (",emit=" .. tostring(math.floor(v.emit))) or "")
 							elseif v.tpl and fxIndex[v.tpl] then
-								vfx[#vfx + 1] = string.format("{t=%s,tpl=%d}", num(v.t), fxIndex[v.tpl])
+								local xtra = ""
+								if v.rel then xtra = xtra .. ",rel=CFrame.new(" .. table.concat({ v.rel:GetComponents() }, ",") .. ")" end
+								if v.keep then xtra = xtra .. ",keep=true" end
+								vfx[#vfx + 1] = string.format("{t=%s,tpl=%d%s}", num(v.t), fxIndex[v.tpl], xtra)
 							end
 						end
 					end
@@ -46834,6 +47166,7 @@ end]]
 			if #nodes >= 6500 then return end
 			if extras and extras.skip and extras.skip[o] then return end
 			local cn = o.ClassName
+			if cn == "NegateOperation" then return end
 			if o ~= tool and blocked(o, opts) then return end
 			if not TP[cn] then
 				if opts.other == false or not apiProps(cn) then
@@ -46868,31 +47201,60 @@ end]]
 				end
 			end
 		end
+		-- what the copy found on its own: meshes that have an id, meshes without one, unions
+		local info = { meshId = 0, meshNoId = 0, unions = 0, special = 0 }
 		local lines = {
 			"-- Tool copy by UI Copier (DuaKNo): " .. tool.Name,
 			"-- Client side copy. Anything that needs the original server will not work in other games.",
 			"local lp = game:GetService(\"Players\").LocalPlayer",
 			"local function set(o, k, v) if not pcall(function() o[k] = v end) and sethiddenproperty then pcall(sethiddenproperty, o, k, v) end end",
 			"local InsertService = game:GetService(\"InsertService\")",
-			"local function mkMesh(id, cf, rf)",
-			"\tif id ~= \"\" then",
-			"\t\tlocal ok, m = pcall(function() return InsertService:CreateMeshPartAsync(id, cf, rf) end)",
-			"\t\tif ok and m then return m end",
-			"\tend",
-			"\tlocal m = Instance.new(\"MeshPart\")",
-			"\tif id ~= \"\" then set(m, \"MeshId\", id) end",
-			"\treturn m",
-			"end",
-			"local function keepMesh(o, size, tex)",
-			"\ttask.spawn(function()",
-			"\t\tfor _ = 1, 10 do",
-			"\t\t\ttask.wait(0.4)",
-			"\t\t\tif not o.Parent then return end",
-			"\t\t\tif o.Size ~= size then set(o, \"Size\", size) end",
-			"\t\t\tif tex ~= \"\" and o.TextureID ~= tex then set(o, \"TextureID\", tex) end",
-			"\t\tend",
-			"\tend)",
-			"end",
+			[==[
+local function mkMesh(id, cf, rf, size, msize, tex)
+	if id ~= "" then
+		local ok, m = pcall(function() return InsertService:CreateMeshPartAsync(id, cf, rf) end)
+		if ok and m then return m end
+	end
+	-- there is an id: use it. Next try a MeshPart whose MeshId is set directly (some executors allow it)
+	if id ~= "" then
+		local m = Instance.new("MeshPart")
+		set(m, "MeshId", id)
+		local okId, cur = pcall(function() return m.MeshId end)
+		if okId and cur == id then
+			if tex ~= "" then set(m, "TextureID", tex) end
+			return m
+		end
+		m:Destroy()
+	end
+	-- still no MeshPart: a part wearing the same mesh id and texture keeps the look, the size and the place.
+	-- No id at all: it is rebuilt as a plain part with the same size and colour.
+	local p = Instance.new("Part")
+	p.Size = size or Vector3.new(1, 1, 1)
+	if id ~= "" then
+		local sm = Instance.new("SpecialMesh")
+		sm.MeshType = Enum.MeshType.FileMesh
+		set(sm, "MeshId", id)
+		if tex ~= "" then set(sm, "TextureId", tex) end
+		if size and msize and msize.X > 0 and msize.Y > 0 and msize.Z > 0 then
+			sm.Scale = Vector3.new(size.X / msize.X, size.Y / msize.Y, size.Z / msize.Z)
+		end
+		sm.Parent = p
+		p:SetAttribute("IXMeshFallback", true)
+	end
+	return p
+end
+local function keepMesh(o, size, tex)
+	task.spawn(function()
+		for _ = 1, 10 do
+			task.wait(0.4)
+			if not o.Parent then return end
+			pcall(function()
+				if o.Size ~= size then set(o, "Size", size) end
+				if tex ~= "" and o.ClassName == "MeshPart" and o.TextureID ~= tex then set(o, "TextureID", tex) end
+			end)
+		end
+	end)
+end]==],
 			"local n, srcOf = {}, {}",
 		}
 		for i, nd in ipairs(nodes) do
@@ -46901,10 +47263,21 @@ end]]
 				local okM, mid = pcall(function() return o.MeshId end)
 				local okC, cfid = pcall(function() return o.CollisionFidelity.Name end)
 				local okR, rfid = pcall(function() return o.RenderFidelity.Name end)
-				lines[#lines + 1] = string.format("n[%d] = mkMesh(%q, Enum.CollisionFidelity.%s, Enum.RenderFidelity.%s)",
-					i, okM and tostring(mid) or "", okC and cfid or "Default", okR and rfid or "Automatic")
+				local okZ, msz = pcall(function() return o.MeshSize end)
+				local okW, wsz = pcall(function() return o.Size end)
+				local okT, ttx = pcall(function() return o.TextureID end)
+				if okM and tostring(mid) ~= "" then info.meshId += 1 else info.meshNoId += 1 end
+				lines[#lines + 1] = string.format("n[%d] = mkMesh(%q, Enum.CollisionFidelity.%s, Enum.RenderFidelity.%s, %s, %s, %q)",
+					i, okM and tostring(mid) or "", okC and cfid or "Default", okR and rfid or "Automatic",
+					(okW and lit(wsz)) or "nil", (okZ and lit(msz)) or "nil", okT and tostring(ttx) or "")
 			else
-				lines[#lines + 1] = "n[" .. i .. "] = Instance.new(" .. string.format("%q", o.ClassName) .. ")"
+				local made = o.ClassName
+				if made == "UnionOperation" or made == "IntersectOperation" then made = "Part" info.unions += 1 end
+				if made == "SpecialMesh" then
+					local okI, sid = pcall(function() return o.MeshId end)
+					if okI and tostring(sid) ~= "" then info.special += 1 end
+				end
+				lines[#lines + 1] = "n[" .. i .. "] = Instance.new(" .. string.format("%q", made) .. ")"
 			end
 			local plist, def = TP[o.ClassName], nil
 			if not plist then
@@ -47002,7 +47375,7 @@ end]]
 		local sk = {}
 		for k in pairs(skipped) do sk[#sk + 1] = k end
 		table.sort(sk)
-		return table.concat(lines, "\n"), #nodes, nsrc, nscripts, sk
+		return table.concat(lines, "\n"), #nodes, nsrc, nscripts, sk, info
 	end
 	local function copyTool(tool)
 		local code, count, nsrc, nscripts, sk = toolCode(tool)
@@ -47192,6 +47565,22 @@ end]]
 				end
 			end
 		end
+		-- pieces that followed the body from outside the character while it was transformed (seen moving with you)
+		local followerClones, followerOrig = {}, {}
+		do
+			local lv = L.live
+			local ch = Players.LocalPlayer.Character
+			local root = ch and (ch:FindFirstChild("HumanoidRootPart") or ch.PrimaryPart)
+			if lv and lv.on ~= false and model == ch and root then
+				for orig, snap in pairs(lv.followers or {}) do
+					local okP = pcall(function() snap.clone:PivotTo(root.CFrame * snap.rel) end)
+					if okP then
+						followerClones[#followerClones + 1] = snap.clone
+						followerOrig[orig] = true
+					end
+				end
+			end
+		end
 		-- changed form (transformation visible, or the character was replaced): the normal avatar goes next to it
 		local avatarClone
 		do
@@ -47216,16 +47605,85 @@ end]]
 				end
 			end
 		end
+		-- everything that is on the body but sits outside the character model: joined / welded parts and body rigs standing on the character.
+		-- Ownership does not matter here: this is about what is on you, not what you own.
+		local attachedClones, attachedParts = {}, 0
+		pcall(function()
+			local root = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
+			if not root then return end
+			local function isOtherPlayer(inst)
+				local m = inst:FindFirstAncestorOfClass("Model")
+				while m do
+					if Players:GetPlayerFromCharacter(m) then return true end
+					m = m:FindFirstAncestorOfClass("Model")
+				end
+				return false
+			end
+			local function topOf(inst)
+				local top, cur = inst, inst.Parent
+				while cur and cur ~= workspace and cur:IsA("Model") do
+					top = cur
+					cur = cur.Parent
+				end
+				return top
+			end
+			local tops, list = {}, {}
+			local function consider(inst)
+				if inst:IsDescendantOf(model) or isOtherPlayer(inst) then return end
+				local top = topOf(inst)
+				if top == model or top:IsA("Terrain") or tops[top] or followerOrig[top] then return end
+				tops[top] = true
+				list[#list + 1] = top
+			end
+			-- 1) everything joined to the body (welds, motors, weld constraints)
+			local okJ, joined = pcall(function() return root:GetConnectedParts(true) end)
+			if okJ then
+				for _, part in ipairs(joined) do consider(part) end
+			end
+			-- 2) body rigs / transformation models standing on the character (they follow it without any joint)
+			for _, c in ipairs(workspace:GetChildren()) do
+				if c:IsA("Model") and c ~= model and not Players:GetPlayerFromCharacter(c) and c:FindFirstChildWhichIsA("Humanoid") then
+					local okP, pv = pcall(function() return c:GetPivot().Position end)
+					if okP and (pv - root.Position).Magnitude <= 10 then consider(c) end
+				end
+			end
+			local budget = 3000
+			for _, top in ipairs(list) do
+				if #attachedClones >= 40 then break end
+				local n = (top:IsA("BasePart") and 0 or #top:GetDescendants()) + 1
+				if n <= 1500 and budget >= n then
+					local okC, cl = pcall(function()
+						local was = top.Archivable
+						top.Archivable = true
+						local c = top:Clone()
+						top.Archivable = was
+						return c
+					end)
+					if okC and cl then
+						attachedClones[#attachedClones + 1] = cl
+						attachedParts += n
+						budget -= n
+					end
+				end
+			end
+		end)
 		local extras = {
 			{ name = "Avatar", attach = true, roots = avatarClone and { avatarClone } or {} },
 			{ name = "Rigs", attach = true, roots = rigClones },
+			{ name = "Attached", attach = true, roots = attachedClones },
+			{ name = "Following", attach = true, roots = followerClones },
 			{ name = "RelatedFX", var = "RELATED_FX", roots = ex.fx },
 			{ name = "RelatedObjects", var = "RELATED_OBJ", roots = ex.objs },
 		}
 		extras.skip = skipSet
-		local code, count, _, _, sk = toolCode(model, "model", extras)
+		local code, count, _, _, sk, info = toolCode(model, "model", extras)
 		local relNote = (#ex.fx > 0 or #ex.objs > 0) and string.format(", %d related effects, %d related objects", #ex.fx, #ex.objs) or ""
 		if avatarClone then relNote = relNote .. ", with your normal avatar next to it" end
+		if attachedParts > 0 then relNote = relNote .. string.format(", %d attached body parts", attachedParts) end
+		if #followerClones > 0 then relNote = relNote .. string.format(", %d pieces that follow your body", #followerClones) end
+		if info and (info.meshId + info.meshNoId + info.unions + info.special) > 0 then
+			relNote = relNote .. string.format(", meshes: %d by id, %d rebuilt (no id)%s", info.meshId + info.special, info.meshNoId, info.unions > 0 and (", " .. info.unions .. " unions rebuilt") or "")
+		end
 		local base = string.format("Copied %s: %d objects%s%s", who, count, relNote, #sk > 0 and (", skipped " .. table.concat(sk, ", ")) or "")
 		local done = false
 		-- no animations: the small player (VFX / SFX editor, related objects) is still added
