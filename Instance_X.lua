@@ -2457,6 +2457,7 @@ local function main()
 					}
 					local okC, errC = pcall(Lg.saveClient, cname, function(t)
 						pcall(function() Explorer.Window:SetTitle("Explorer - " .. tostring(t)) end)
+						if Main.DownloadNote then Main.DownloadNote.say("Downloading client script: " .. tostring(t)) end
 					end, function(okDone, info)
 						pcall(function() Explorer.Window:SetTitle("Explorer") end)
 						dexNotify(okDone and ("Client script saved: " .. tostring(info)) or ("Client script failed: " .. tostring(info)))
@@ -15723,10 +15724,13 @@ Main = (function()
 		Main.DownloadNote = (function()
 			local DN = { tok = 0 }
 			local label
-			local function host()
-				local ok, h = pcall(function() return (gethui and gethui()) or game:GetService("CoreGui") end)
-				if ok and h then return h end
-				return game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
+			local GREEN, RED = Color3.fromRGB(57, 255, 20), Color3.fromRGB(255, 80, 80)
+			local function parentGui(gui)
+				-- CoreGui / gethui first; some executors refuse that, so fall back to the PlayerGui
+				local ok = pcall(function() gui.Parent = (gethui and gethui()) or game:GetService("CoreGui") end)
+				if not ok or not gui.Parent then
+					pcall(function() gui.Parent = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui", 5) end)
+				end
 			end
 			local function ensure()
 				if label and label.Parent then return label end
@@ -15735,7 +15739,8 @@ Main = (function()
 				gui.IgnoreGuiInset = true
 				gui.ResetOnSpawn = false
 				gui.DisplayOrder = 2147483000
-				label = Instance.new("TextLabel")
+				label = Instance.new("TextButton")
+				label.AutoButtonColor = false
 				label.AnchorPoint = Vector2.new(0.5, 0)
 				label.Position = UDim2.new(0.5, 0, 0, 6)
 				label.Size = UDim2.new(0, 0, 0, 20)
@@ -15743,7 +15748,7 @@ Main = (function()
 				label.BackgroundColor3 = Color3.new(0, 0, 0)
 				label.BackgroundTransparency = 0.45
 				label.BorderSizePixel = 0
-				label.TextColor3 = Color3.fromRGB(57, 255, 20)
+				label.TextColor3 = GREEN
 				label.Font = Enum.Font.GothamBold
 				label.TextSize = 14
 				label.Text = ""
@@ -15753,41 +15758,70 @@ Main = (function()
 				pad.PaddingRight = UDim.new(0, 10)
 				pad.Parent = label
 				label.Parent = gui
-				gui.Parent = host()
+				parentGui(gui)
+				-- tap the text to copy the path of the last saved file
+				label.MouseButton1Click:Connect(function()
+					local fn = setclipboard or toclipboard or (Clipboard and Clipboard.set)
+					if fn and DN.lastPath then
+						pcall(fn, DN.lastPath)
+						DN.say("Copied: " .. tostring(DN.lastPath))
+					end
+				end)
 				return label
 			end
 			local function fmt(n)
 				if n < 1048576 then return string.format("%.1f KB", n / 1024) end
 				return string.format("%.2f MB", n / 1048576)
 			end
-			local function show(text)
-				local l = ensure()
-				l.Text = text
-				l.Visible = true
+			local function show(text, color)
+				pcall(function()
+					local l = ensure()
+					l.Text = tostring(text)
+					l.TextColor3 = color or GREEN
+					l.Visible = true
+				end)
 			end
 			local function hideLater(sec)
 				DN.tok = DN.tok + 1
 				local my = DN.tok
 				task.delay(sec, function()
-					if DN.tok == my and label then label.Visible = false end
+					if DN.tok == my and label then pcall(function() label.Visible = false end) end
 				end)
 			end
 			function DN.start(path, bytes)
 				show("Downloading " .. fmt(bytes or 0))
 				hideLater(15)
 			end
-			function DN.progress(bytes)
-				show("Downloading " .. fmt(bytes))
+			function DN.progress(bytes, done, total, what)
+				if done and total then
+					show(string.format("Downloading %s %d/%d  (%s)", what or "", done, total, fmt(bytes or 0)))
+				else
+					show("Downloading " .. fmt(bytes or 0))
+				end
+				hideLater(15)
+			end
+			function DN.count(what, done, total)
+				show(string.format("Downloading %s %d/%d", tostring(what), done, total))
+				hideLater(15)
+			end
+			function DN.say(text)
+				show(text)
 				hideLater(15)
 			end
 			function DN.finish(path)
 				DN.skipPath = nil
+				DN.lastPath = tostring(path)
 				show((tostring(path):match("[^/\\]+$") or tostring(path)) .. " download")
 				hideLater(6)
 			end
-			function DN.fail()
+			function DN.fail(msg)
 				DN.skipPath = nil
-				if label then label.Visible = false end
+				if msg then
+					show("Download failed: " .. tostring(msg):sub(1, 90), RED)
+					hideLater(8)
+				elseif label then
+					pcall(function() label.Visible = false end)
+				end
 			end
 			return DN
 		end)()
@@ -15810,13 +15844,13 @@ Main = (function()
 				end
 				local wrapped = function(path, data, ...)
 					if path == DN.skipPath or not wanted(path) then return raw(path, data, ...) end
-					DN.start(path, type(data) == "string" and #data or 0)
+					pcall(DN.start, path, type(data) == "string" and #data or 0)
 					local res = table.pack(pcall(raw, path, data, ...))
 					if not res[1] then
-						DN.fail()
+						pcall(DN.fail, res[2])
 						error(res[2], 0)
 					end
-					DN.finish(path)
+					pcall(DN.finish, path)
 					return table.unpack(res, 2, res.n)
 				end
 				if g then g.writefile = wrapped g.__IXWriteWrapped = true end
@@ -16383,13 +16417,15 @@ Main = (function()
 			local buf, bufLen, started, all = {}, 0, false, {}
 			local written = 0
 			local DNote = Main.DownloadNote
+			local saveWhat = (obj == game) and "game" or tostring(obj.Name)
+			local lastDone, lastTotal
 			if DNote then DNote.skipPath = fullPath DNote.start(fullPath) end
 			local function flush()
 				if #buf == 0 then return end
 				local chunk = table.concat(buf)
 				buf, bufLen = {}, 0
 				written = written + #chunk
-				if DNote then DNote.progress(written) end
+				if DNote then DNote.progress(written, lastDone, lastTotal, saveWhat) end
 				if not started then
 					writefile_(fullPath, chunk)
 					started = true
@@ -16417,7 +16453,8 @@ Main = (function()
 				if done % 150 == 0 then
 					slice()
 					if options.ProgressCallback then pcall(options.ProgressCallback, done, total) end
-					if DNote then DNote.progress(written + bufLen) end
+					lastDone, lastTotal = done, total
+					if DNote then DNote.progress(written + bufLen, done, total, saveWhat) end
 				end
 			end
 
@@ -16445,6 +16482,7 @@ Main = (function()
 		Main.FakeDisconnect = (function()
 			local F = { depth = 0 }
 			local gui, rendering
+			local function lp_PlayerGui() return game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui", 5) end
 			local function host()
 				local ok, h = pcall(function() return (gethui and gethui()) or game:GetService("CoreGui") end)
 				if ok and h then return h end
@@ -16510,7 +16548,8 @@ Main = (function()
 				F.label.TextColor3 = Color3.fromRGB(57, 255, 20)
 				F.label.Text = "Saving..."
 				F.label.Parent = box
-				gui.Parent = host()
+				local okP = pcall(function() gui.Parent = host() end)
+				if not okP or not gui.Parent then pcall(function() gui.Parent = lp_PlayerGui() end) end
 				pcall(function()
 					game:GetService("RunService"):Set3dRenderingEnabled(false)
 					rendering = true
@@ -20718,7 +20757,7 @@ function K.prettyVal(v)
 	local pts = {}
 	for kp in v:gmatch("%w+Keypoint%.new%b()") do pts[#pts + 1] = kp end
 	if #pts <= 3 then return v end
-	return head .. "\\n\\t\\t\\t" .. table.concat(pts, ",\\n\\t\\t\\t") .. ",\\n\\t\\t})"
+	return head .. "\n\t\t\t" .. table.concat(pts, ",\n\t\t\t") .. ",\n\t\t})"
 end
 
 function K.evStr(ev)
@@ -20777,7 +20816,7 @@ function K.genFXBlock(events)
 	for _, ev in ipairs(events) do
 		if not (ev.kind == "cam" and #(ev.cam or {}) < 2) and not (ev.kind == "obj" and not ev.spec) and not (ev.kind == "gui" and not ev.gui) then
 			count = count + 1
-			add(string.format("\t\t\t-- [%d] %s %s \"%s\"  (starts at %.2fs)", count, string.upper(tostring(ev.kind)), tostring(ev.class or ""), tostring(ev.name or ""), tonumber(ev.t) or 0))
+			add(string.format("\t\t\t-- [%d] %s %s \"%s\"  (starts at %.2fs)", count, string.upper(tostring(ev.kind)), tostring(ev.class or ""), (tostring(ev.name or ""):gsub("%c", " ")), tonumber(ev.t) or 0))
 			add(K.indentLines(K.evStr(ev), "\t\t\t") .. ",")
 			add("")
 		end
@@ -23324,15 +23363,20 @@ function X.downloadLog(kind, pickedOnly, btn)
 		end
 	end
 	local parts, n = {}, 0
+	local dn = X.dn()
+	local what = kind == "Anim" and "animation" or kind
+	if dn then dn.count(what, 0, #log) end
 	for _, e in ipairs(log) do
 		if f == "" or ((e.title or "") .. " " .. (e.detail or "")):lower():find(f, 1, true) then
 			n += 1
+			if dn and n % 10 == 0 then dn.count(what, n, #log) end
 			parts[#parts + 1] = string.format("==== [%d] %s ====", n, tostring(e.title or ""))
 			if e.detail and e.detail ~= "" then parts[#parts + 1] = tostring(e.detail) end
 			if e.copy and tostring(e.copy) ~= "" and tostring(e.copy) ~= tostring(e.title) then parts[#parts + 1] = "-- copy: " .. tostring(e.copy) end
 			parts[#parts + 1] = ""
 		end
 	end
+	if dn then dn.count(what, n, n) end
 	if n == 0 then
 		out("No " .. kind .. " row matches that search.")
 		return K.flash(btn, "None")
@@ -28531,9 +28575,18 @@ function X.fxAdd(kind, key, item)
 		return
 	end
 	item.at = os.clock()
+	item.key = key
 	m[key] = item
 	local l = X.fxList[kind]
 	l[#l + 1] = item
+	if #l > 32000 then
+		-- drop the oldest 2000 so a long session cannot eat all memory
+		for i = 1, 2000 do
+			local old = l[i]
+			if old and old.key then m[old.key] = nil end
+		end
+		X.fxList[kind] = table.move(l, 2001, #l, 1, {})
+	end
 end
 
 local function logVFX(inst, extra, at)
@@ -28754,6 +28807,34 @@ end
 X.modelItems = {}
 X.modelOn = true
 
+-- big games: a download holds at most PART_LIMIT entries; press download again for the next part
+X.PART_LIMIT = 10000
+X.parts = {}
+function X.takePart(key, list, limit)
+	local total = #list
+	if total <= limit then
+		X.parts[key] = nil
+		return list, 1, 1, 1, total
+	end
+	local parts = math.ceil(total / limit)
+	local st = X.parts[key]
+	if not st or st.total ~= total then
+		st = { next = 1, total = total }
+		X.parts[key] = st
+	end
+	local part = st.next
+	local ia = (part - 1) * limit + 1
+	local ib = math.min(part * limit, total)
+	local slice = table.move(list, ia, ib, 1, {})
+	if part >= parts then X.parts[key] = nil else st.next = part + 1 end
+	return slice, part, parts, ia, ib
+end
+
+function X.dn()
+	local R = (getgenv and getgenv() or _G).__RPP
+	return R and R.Main and R.Main.DownloadNote
+end
+
 -- runs fn on every item with several workers at once; they share one bigger time slice per frame, so long lists finish much faster
 function X.parallelMap(items, fn, workers)
 	local n = #items
@@ -28820,6 +28901,10 @@ function X.modelDownload(insts, label, btn, noIds, kind, isAll)
 		out("This executor cannot write files.")
 		return btn and K.flash(btn, "No file")
 	end
+	local part, parts, ia, ib, fullN = 1, 1, 1, #insts, #insts
+	if #insts > 1 then
+		insts, part, parts, ia, ib = X.takePart("m|" .. tostring(kind or label) .. "|" .. tostring(isAll), insts, X.PART_LIMIT)
+	end
 	local target, capped = nil, false
 	if #insts == 1 then
 		target = insts[1]
@@ -28829,15 +28914,20 @@ function X.modelDownload(insts, label, btn, noIds, kind, isAll)
 		local n = 0
 		local use = {}
 		for i, it in ipairs(insts) do
-			if i > 5000 then capped = true break end
+			if i > X.PART_LIMIT then capped = true break end
 			use[#use + 1] = it
 		end
 		local clones = {}
+		local dn, doneN = X.dn(), 0
+		local what = kind or "model"
+		if dn then dn.count(what, 0, #use) end
 		X.parallelMap(use, function(it, i)
 			local was = it.Archivable
 			it.Archivable = true
 			clones[i] = it:Clone()
 			it.Archivable = was
+			doneN += 1
+			if dn and doneN % 5 == 0 then dn.count(what, doneN, #use) end
 		end, 6)
 		for i = 1, #use do
 			if clones[i] then
@@ -28854,7 +28944,7 @@ function X.modelDownload(insts, label, btn, noIds, kind, isAll)
 	pcall(function() if makefolder and isfolder and not isfolder("InstanceX") then makefolder("InstanceX") end end)
 	local name
 	if kind then
-		local pth = X.uniquePath(X.fileBase(kind, #insts, isAll) .. (noIds and "_noids" or ""), ".rbxmx")
+		local pth = X.uniquePath(X.fileBase(kind, #insts, isAll) .. (noIds and "_noids" or "") .. (parts > 1 and ("_part" .. part .. "of" .. parts) or ""), ".rbxmx")
 		name = pth:sub(1, #pth - 6)
 	else
 		name = "InstanceX/Model_" .. safe .. (noIds and "_noid_" or "_") .. os.date("%H-%M-%S")
@@ -28863,7 +28953,7 @@ function X.modelDownload(insts, label, btn, noIds, kind, isAll)
 	task.spawn(function()
 		local ok, res = pcall(save, target, name, { ForceBuiltin = true, Decompile = false, IgnoreDefaultProps = true, RemovePlayerCharacters = false, SafeMode = false, Turbo = true, NoAssetIds = noIds == true })
 		if #insts > 1 then pcall(function() target:Destroy() end) end
-		out(ok and ("Saved " .. tostring(res or name) .. (capped and " (first 5000 objects)" or "")) or ("Could not save: " .. tostring(res)))
+		out(ok and ("Saved " .. tostring(res or name) .. (parts > 1 and string.format(" - part %d of %d (entries %d-%d of %d). %s", part, parts, ia, ib, fullN, part < parts and "Download again for the next part." or "That was the last part.") or "")) or ("Could not save: " .. tostring(res)))
 		if btn then K.flash(btn, ok and "Saved" or "Fail") end
 	end)
 end
@@ -28997,6 +29087,9 @@ function X.writeList(kind, list, btn, tag)
 	task.spawn(function()
 		local isAll = tag == "all" or tag == "search_all"
 		local gname = X.gameName()
+		local full = list
+		local part, parts, pa, pb
+		list, part, parts, pa, pb = X.takePart(kind .. "|" .. tostring(tag), full, X.PART_LIMIT)
 		local usable = kind == "VFX" or kind == "SFX" or kind == "OBJ"
 		local idTitle = (kind == "VFX" or kind == "SFX") and "ID" or "MESH IDS"
 		local function cell(v, n)
@@ -29020,10 +29113,11 @@ function X.writeList(kind, list, btn, tag)
 			thin,
 		}
 		for i, it in ipairs(list) do
-			local id = tostring(it.id or "")
+			local id = (tostring(it.id or ""):gsub("%c", " "))
 			if id == "" and kind ~= "VFX" and kind ~= "SFX" then id = "-" end
 			lines[#lines + 1] = string.format("--  %3d  %s  %s  %s", i, cell(it.name or "", nw), cell(it.path or "", lw), id)
 		end
+		if parts > 1 then table.insert(lines, 4, string.format("--  part %d of %d   (entries %d-%d of %d)", part, parts, pa, pb, #full)) end
 		lines[#lines + 1] = bar
 		if usable then
 			lines[#lines + 1] = "--  SCRIPT   rebuilds every effect from its properties and replays them in the order they were seen"
@@ -29054,12 +29148,19 @@ function X.writeList(kind, list, btn, tag)
 				sorted[#sorted + 1] = it
 			end
 			table.sort(sorted, function(x, y) return x.order < y.order end)
-			if #sorted > 3000 then
-				for i = #sorted, 3001, -1 do sorted[i] = nil end
+			if #sorted > 10000 then
+				for i = #sorted, 10001, -1 do sorted[i] = nil end
 			end
 			-- several effects are built at the same time
 			local specs = {}
-			X.parallelMap(sorted, function(it, i) specs[i] = specOf(it) end, 6)
+			local dn, doneN = X.dn(), 0
+			if dn then dn.count(kind, 0, #sorted) end
+			X.parallelMap(sorted, function(it, i)
+				specs[i] = specOf(it)
+				doneN += 1
+				if dn and doneN % 5 == 0 then dn.count(kind, doneN, #sorted) end
+			end, 6)
+			if dn then dn.count(kind, #sorted, #sorted) end
 			local events, tcur, prev = {}, 0, nil
 			for i, it in ipairs(sorted) do
 				local sp = specs[i]
@@ -29079,10 +29180,16 @@ function X.writeList(kind, list, btn, tag)
 
 		local text = table.concat(lines, "\n")
 		if script then text = text .. "\n\n" .. script end
-		local base = X.fileBase(kind, #list, isAll)
+		local base = X.fileBase(kind, #list, isAll) .. (parts > 1 and ("_part" .. part .. "of" .. parts) or "")
 		local path = X.uniquePath(base, usable and ".lua" or ".txt")
 		local ok, err = pcall(writefile, path, Clip.stamp(text))
 		out(ok and string.format("Saved %d %s entries to workspace/%s%s", #list, kind, path, (usable and not script) and " (list only: nothing could be rebuilt)" or "") or ("Could not save: " .. tostring(err)))
+		if ok and parts > 1 then
+			local note = string.format("Part %d of %d saved (entries %d-%d of %d). %s", part, parts, pa, pb, #full, part < parts and "Press download again for the next part." or "That was the last part.")
+			out(note)
+			local dn = X.dn()
+			if dn then task.delay(1.2, function() dn.say(note) end) end
+		end
 		if btn then K.flash(btn, ok and "Saved" or "Fail") end
 	end)
 end
@@ -29234,6 +29341,11 @@ function X.watchModel(d)
 	local detail = string.format("%s\n%d part(s), %s%s", path, parts, cls, sizeTxt)
 	if #meshList > 0 then detail ..= "\nMesh: " .. table.concat(meshList, ", ") end
 	local key = "model|" .. cls .. "|" .. d.Name .. "|" .. parts .. "|" .. (meshList[1] or "")
+	X.modelCount = (X.modelCount or 0) + 1
+	if X.modelCount > 8000 then
+		table.clear(X.modelItems)
+		X.modelCount = 0
+	end
 	X.modelItems[key] = { inst = target, name = d.Name, path = path, id = table.concat(meshList, ", "), hay = (label .. " " .. detail):lower() }
 	local actions = {
 		act("Download", function(btn) X.pickFormat(btn, "Model", function(fmt) X.entryDownload(fmt, "Model", { target }, d.Name, path, meshList[1], btn) end) end, C.green, 1, 1.4),
@@ -44455,7 +44567,7 @@ do
 		end
 		local function snapshot(top, st, rel)
 			local size = top:IsA("BasePart") and 0 or #top:GetDescendants()
-			if size > 3000 then return end
+			if size > 20000 then return end
 			local cl = cloneAll(top)
 			if not cl then return end
 			if st.snap and st.snap.clone then pcall(function() st.snap.clone:Destroy() end) else nFollow += 1 end
@@ -44479,7 +44591,7 @@ do
 				local seen = {}
 				if okQ then
 					for _, part in ipairs(parts) do
-						if not part:IsA("Terrain") and part.Transparency < 0.9 and part.Size.Magnitude < 200 then
+						if not part:IsA("Terrain") and part.Transparency < 0.9 and part.Size.Magnitude < 1000 then
 							local top = topOf(part)
 							if not top:IsA("Terrain") and not top:IsDescendantOf(ch) then seen[top] = true end
 						end
@@ -44488,7 +44600,7 @@ do
 				local n = 0
 				for top in pairs(seen) do
 					n += 1
-					if n > 150 then break end
+					if n > 400 then break end
 					local okP, piv = pcall(function() return top:IsA("BasePart") and top.CFrame or top:GetPivot() end)
 					if okP then
 						local rel = root.CFrame:ToObjectSpace(piv)
@@ -44510,7 +44622,7 @@ do
 							if proven and par and par ~= workspace then provenParent[par] = tickNo end
 							-- a piece next to one that follows the body, in the same container, belongs to the body too (the other arm ...)
 							local sibling = par and par ~= workspace and provenParent[par] and tickNo - provenParent[par] < 240
-							if (proven or sibling) and (not st.snap or os.clock() - st.snap.t > 20) and nFollow < 150 then
+							if (proven or sibling) and (not st.snap or os.clock() - st.snap.t > 20) and nFollow < 400 then
 								snapshot(top, st, rel)
 							end
 						end
@@ -47163,7 +47275,7 @@ end]]
 		local opts = genv.__RPP_ToolOpts or {}
 		local nodes, idOf, skipped, nsrc, nscripts = {}, {}, {}, 0, 0
 		local function walk(o, parentId)
-			if #nodes >= 6500 then return end
+			if #nodes >= 20000 then return end
 			if extras and extras.skip and extras.skip[o] then return end
 			local cn = o.ClassName
 			if cn == "NegateOperation" then return end
@@ -47186,7 +47298,7 @@ end]]
 				if grp.attach then
 					-- the snapshot of the transformed body goes straight under the copied character
 					for _, r in ipairs(grp.roots) do walk(r, 1) end
-				elseif #grp.roots > 0 and #nodes < 6500 then
+				elseif #grp.roots > 0 and #nodes < 20000 then
 					local holder = Instance.new("Folder")
 					holder.Name = grp.name
 					local hid = #nodes + 1
@@ -47647,11 +47759,11 @@ end]==],
 					if okP and (pv - root.Position).Magnitude <= 10 then consider(c) end
 				end
 			end
-			local budget = 3000
+			local budget = 20000
 			for _, top in ipairs(list) do
-				if #attachedClones >= 40 then break end
+				if #attachedClones >= 200 then break end
 				local n = (top:IsA("BasePart") and 0 or #top:GetDescendants()) + 1
-				if n <= 1500 and budget >= n then
+				if n <= 8000 and budget >= n then
 					local okC, cl = pcall(function()
 						local was = top.Archivable
 						top.Archivable = true
