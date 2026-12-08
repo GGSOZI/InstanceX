@@ -2467,6 +2467,43 @@ local function main()
 			end, "lua")
 		end
 
+		local function placeOfSelection()
+			local sList = selection.List
+			if #sList == 0 then return dexNotify("Select something in the Explorer first") end
+			local first = sList[1].Obj
+			local default = "Place_" .. game.PlaceId .. "_" .. (#sList == 1 and (first.ClassName .. "_" .. first.Name) or (#sList .. "_objects")) .. "_" .. os.time()
+			Lib.SaveAsPrompt(default, function(filename)
+				task.spawn(function()
+					local holder = Instance.new("Folder")
+					holder.Name = "Workspace"
+					local n = 0
+					for _, node in ipairs(sList) do
+						local o = node.Obj
+						if typeof(o) == "Instance" and o ~= game and o.Parent ~= game then
+							local okC, cl = pcall(function()
+								local was = o.Archivable
+								o.Archivable = true
+								local c = o:Clone()
+								o.Archivable = was
+								return c
+							end)
+							if okC and cl then
+								cl.Parent = holder
+								n += 1
+							end
+						end
+					end
+					if n == 0 then
+						holder:Destroy()
+						return dexNotify("Nothing to put in a place file (services already save as a place file under Model / place file)")
+					end
+					local ok, err = pcall(env.saveinstance, holder, filename, { PlaceWrap = true, Decompile = true, RemovePlayerCharacters = false, ForceBuiltin = true })
+					pcall(function() holder:Destroy() end)
+					if not ok then dexNotify("Place file failed: " .. tostring(err)) end
+				end)
+			end, "rbxlx")
+		end
+
 		-- "Download..." opens a small flyout menu beside the context menu: icon + name per way of saving the selection
 		local dlMenu
 		context:Register("DOWNLOAD_MENU",{Name = "Download...", IconMap = Explorer.MiscIcons, Icon = "Save", OnClick = function()
@@ -2475,6 +2512,7 @@ local function main()
 				dlMenu.Width = 210
 				local rows = {
 					{ "DL_FILE", "Model / place file (.rbxmx)", "Save", function() context.Registered.SAVE_INST.OnClick() end },
+					{ "DL_PLACE", "Place file (.rbxlx)", "Save", placeOfSelection },
 					{ "DL_CLIENT", "Client script (.lua)", "Play", saveClientOfSelection },
 					{ "DL_CODE", "Code that rebuilds it (.lua)", "Reference", function() context.Registered.SAVE_CODE.OnClick() end },
 					{ "DL_SRC", "Script source (.txt)", "ViewScript", function() context.Registered.SAVE_SCRIPT.OnClick() end },
@@ -2492,6 +2530,7 @@ local function main()
 			end
 			dlMenu:Clear()
 			dlMenu:AddRegistered("DL_FILE", count == 0 or env.saveinstance == nil)
+			dlMenu:AddRegistered("DL_PLACE", count == 0 or env.saveinstance == nil)
 			dlMenu:AddRegistered("DL_CLIENT", count == 0)
 			dlMenu:AddRegistered("DL_CODE", count == 0)
 			dlMenu:AddRegistered("DL_SRC", not hasScript or not env.isdecompile)
@@ -15922,7 +15961,9 @@ Main = (function()
 			local isPlace = obj == game
 			-- a service (Workspace, Lighting ...) can not be imported as a model file, Studio calls it corrupted: write it as a place file
 			local isService = obj ~= game and obj.Parent == game
-			local ext = (isPlace or isService) and ".rbxlx" or ".rbxmx"
+			-- PlaceWrap: loose objects go inside a Workspace so the file opens in Studio as a place
+			local wrap = options.PlaceWrap == true and not isPlace
+			local ext = (isPlace or isService or wrap) and ".rbxlx" or ".rbxmx"
 
 			local path = tostring(filepath or "saved")
 			for _, e in ipairs({".txt", ".rbxlx", ".rbxmx", ".rbxl", ".rbxm"}) do
@@ -16348,6 +16389,7 @@ Main = (function()
 			local noIds = options.NoAssetIds == true
 			local function classFor(o)
 				local c = o.ClassName
+				if wrap and o == obj then return "Workspace" end
 				if noIds and (c == "MeshPart" or c == "UnionOperation" or c == "NegateOperation" or c == "IntersectOperation") then return "Part" end
 				return c
 			end
@@ -16394,8 +16436,17 @@ Main = (function()
 					end
 				end)
 				pcall(function()
-					if cn == "MeshPart" and ghp then
-						local v = ghp(o, "InitialSize")
+					if cn == "MeshPart" then
+						local v
+						if ghp then
+							local okV, got = pcall(ghp, o, "InitialSize")
+							if okV then v = got end
+						end
+						-- unreadable (or empty): the mesh's own size is the same number, and without it Studio draws the mesh too big and stretched
+						if typeof(v) ~= "Vector3" or v.Magnitude == 0 then
+							local okM, ms = pcall(function() return o.MeshSize end)
+							if okM and typeof(ms) == "Vector3" then v = ms end
+						end
 						if typeof(v) == "Vector3" then out[#out + 1] = ser("InitialSize", v, "Vector3") end
 					end
 				end)
@@ -28890,7 +28941,7 @@ function X.uniquePath(base, ext)
 	return path
 end
 
-function X.modelDownload(insts, label, btn, noIds, kind, isAll)
+function X.modelDownload(insts, label, btn, noIds, kind, isAll, asPlace)
 	local R = (getgenv and getgenv() or _G).__RPP
 	local save = R and R.Main and R.Main.saveinstance
 	if not save then
@@ -28906,11 +28957,11 @@ function X.modelDownload(insts, label, btn, noIds, kind, isAll)
 		insts, part, parts, ia, ib = X.takePart("m|" .. tostring(kind or label) .. "|" .. tostring(isAll), insts, X.PART_LIMIT)
 	end
 	local target, capped = nil, false
-	if #insts == 1 then
+	if #insts == 1 and not asPlace then
 		target = insts[1]
 	else
 		target = Instance.new("Folder")
-		target.Name = "InstanceX_Models"
+		target.Name = asPlace and "Workspace" or "InstanceX_Models"
 		local n = 0
 		local use = {}
 		for i, it in ipairs(insts) do
@@ -28944,15 +28995,15 @@ function X.modelDownload(insts, label, btn, noIds, kind, isAll)
 	pcall(function() if makefolder and isfolder and not isfolder("InstanceX") then makefolder("InstanceX") end end)
 	local name
 	if kind then
-		local pth = X.uniquePath(X.fileBase(kind, #insts, isAll) .. (noIds and "_noids" or "") .. (parts > 1 and ("_part" .. part .. "of" .. parts) or ""), ".rbxmx")
+		local pth = X.uniquePath(X.fileBase(kind, #insts, isAll) .. (noIds and "_noids" or "") .. (asPlace and "_place" or "") .. (parts > 1 and ("_part" .. part .. "of" .. parts) or ""), asPlace and ".rbxlx" or ".rbxmx")
 		name = pth:sub(1, #pth - 6)
 	else
 		name = "InstanceX/Model_" .. safe .. (noIds and "_noid_" or "_") .. os.date("%H-%M-%S")
 	end
 	if btn then K.flash(btn, "Saving...") end
 	task.spawn(function()
-		local ok, res = pcall(save, target, name, { ForceBuiltin = true, Decompile = false, IgnoreDefaultProps = true, RemovePlayerCharacters = false, SafeMode = false, Turbo = true, NoAssetIds = noIds == true })
-		if #insts > 1 then pcall(function() target:Destroy() end) end
+		local ok, res = pcall(save, target, name, { ForceBuiltin = true, Decompile = false, IgnoreDefaultProps = true, RemovePlayerCharacters = false, SafeMode = false, Turbo = true, NoAssetIds = noIds == true, PlaceWrap = asPlace == true })
+		if #insts > 1 or asPlace then pcall(function() target:Destroy() end) end
 		out(ok and ("Saved " .. tostring(res or name) .. (parts > 1 and string.format(" - part %d of %d (entries %d-%d of %d). %s", part, parts, ia, ib, fullN, part < parts and "Download again for the next part." or "That was the last part.") or "")) or ("Could not save: " .. tostring(res)))
 		if btn then K.flash(btn, ok and "Saved" or "Fail") end
 	end)
@@ -28969,13 +29020,16 @@ function X.pickFormat(anchor, kind, cb)
 	if kind == "OBJ" or kind == "Model" then
 		opts[#opts + 1] = { "RBXMX - usable (no IDs)", "rbxmx_noid" }
 		opts[#opts + 1] = { "RBXMX - full (with IDs)", "rbxmx" }
+		opts[#opts + 1] = { "Place file - usable (no IDs)", "rbxlx_noid" }
+		opts[#opts + 1] = { "Place file - full (with IDs)", "rbxlx" }
 	else
 		opts[#opts + 1] = { "RBXMX", "rbxmx" }
+		opts[#opts + 1] = { "Place file (.rbxlx)", "rbxlx" }
 	end
 	local gui = anchor:FindFirstAncestorWhichIsA("ScreenGui")
 	if not gui then return cb(opts[1][2]) end
 	if X.fmtPop then pcall(function() X.fmtPop:Destroy() end) X.fmtPop = nil end
-	local W, H = 200, 6 + #opts * 30
+	local W, H = 230, 6 + #opts * 30
 	local f = Instance.new("Frame")
 	f.Name = "IXFormat"
 	f.BackgroundColor3 = Color3.fromRGB(36, 36, 36)
@@ -29233,7 +29287,7 @@ function X.downloadKind(kind, pickedOnly, btn, fmt)
 	for _, it in ipairs(list) do
 		if it.inst then insts[#insts + 1] = it.inst end
 	end
-	X.modelDownload(insts, kind .. (pickedOnly and ("_picked_" .. f) or "_all"), btn, fmt == "rbxmx_noid", kind, not pickedOnly)
+	X.modelDownload(insts, kind .. (pickedOnly and ("_picked_" .. f) or "_all"), btn, fmt == "rbxmx_noid" or fmt == "rbxlx_noid", kind, not pickedOnly, fmt == "rbxlx" or fmt == "rbxlx_noid")
 end
 
 -- one logged entry: list line or RBXMX
@@ -29241,7 +29295,7 @@ function X.entryDownload(fmt, kind, insts, name, path, id, btn)
 	if fmt == "list" then
 		return X.writeList(kind, { { name = name, path = path, id = id or "", inst = insts and insts[1] } }, btn, (tostring(name):gsub("[^%w_%-]", "_")))
 	end
-	X.modelDownload(insts, name, btn, fmt == "rbxmx_noid", kind, false)
+	X.modelDownload(insts, name, btn, fmt == "rbxmx_noid" or fmt == "rbxlx_noid", kind, false, fmt == "rbxlx" or fmt == "rbxlx_noid")
 end
 
 -- spawn a copy in front of you (only you see it) so you can look at it
@@ -30123,7 +30177,7 @@ function X.sDownload(mode, btn, fmt)
 				out("Those objects are not in the game right now, so there is nothing to put in an RBXMX. Use List instead.")
 				return K.flash(btn, "Gone")
 			end
-			return X.modelDownload(insts, "search_" .. kind .. "_" .. mode, btn, fmt == "rbxmx_noid", kind, mode == "all")
+			return X.modelDownload(insts, "search_" .. kind .. "_" .. mode, btn, fmt == "rbxmx_noid" or fmt == "rbxlx_noid", kind, mode == "all", fmt == "rbxlx" or fmt == "rbxlx_noid")
 		end
 		return X.writeList(kind, list, btn, "search_" .. mode)
 	end
@@ -43993,6 +44047,22 @@ end
 
 function setStatus(msg)
 	L.status.Text = tostring(msg)
+	-- the green text at the top of the screen (Instance X) shows what the copy is doing too
+	pcall(function()
+		local g = (getgenv and getgenv()) or _G
+		local R = g.__RPP
+		local dn = R and R.Main and R.Main.DownloadNote
+		if not dn then return end
+		local m = tostring(msg)
+		local d, t = m:match("animation (%d+)/(%d+)")
+		if d then
+			dn.count("animation", tonumber(d), tonumber(t))
+		elseif m:find("related effects", 1, true) then
+			dn.say("Finding related VFX, SFX and objects ...")
+		elseif m:find("%.%.%.") or m:match("^Saved") or m:match("^Copied") then
+			dn.say(m:sub(1, 110))
+		end
+	end)
 end
 
 function copyText(text, okMsg)
@@ -47279,6 +47349,10 @@ end]]
 			if extras and extras.skip and extras.skip[o] then return end
 			local cn = o.ClassName
 			if cn == "NegateOperation" then return end
+			-- the engine rescales an accessory from these values (OriginalSize x the body scale), which makes a copied helmet too big or stretched:
+			-- the copy keeps the size it had, so they stay out
+			if (cn == "Vector3Value" or cn == "StringValue") and o.Parent and o.Parent:IsA("BasePart")
+				and (o.Name == "OriginalSize" or o.Name == "AvatarPartScaleType" or o.Name == "OriginalPosition" or o.Name == "OriginalOrientation") then return end
 			if o ~= tool and blocked(o, opts) then return end
 			if not TP[cn] then
 				if opts.other == false or not apiProps(cn) then
@@ -47357,8 +47431,8 @@ local function mkMesh(id, cf, rf, size, msize, tex)
 end
 local function keepMesh(o, size, tex)
 	task.spawn(function()
-		for _ = 1, 10 do
-			task.wait(0.4)
+		for i = 1, 70 do
+			task.wait(i <= 10 and 0.4 or 1)
 			if not o.Parent then return end
 			pcall(function()
 				if o.Size ~= size then set(o, "Size", size) end
@@ -47788,6 +47862,48 @@ end]==],
 			{ name = "RelatedObjects", var = "RELATED_OBJ", roots = ex.objs },
 		}
 		extras.skip = skipSet
+		if toFile == "rbxmx" or toFile == "rbxlx" then
+			local place = toFile == "rbxlx"
+			local holder = Instance.new(place and "Folder" or "Model")
+			holder.Name = place and "Workspace" or (who .. " character")
+			local function cloneOf(inst)
+				local ok, c = pcall(function()
+					local was = inst.Archivable
+					inst.Archivable = true
+					local cl = inst:Clone()
+					inst.Archivable = was
+					return cl
+				end)
+				return ok and c or nil
+			end
+			local main = cloneOf(model)
+			if main then main.Parent = holder end
+			local groups = 1
+			for _, g in ipairs(extras) do
+				if g.attach then
+					for _, r in ipairs(g.roots or {}) do
+						local c = cloneOf(r)
+						if c then
+							c.Parent = holder
+							groups += 1
+						end
+					end
+				end
+			end
+			local R = (getgenv and getgenv() or _G).__RPP
+			local saver = (R and R.Main and R.Main.saveinstance) or saveinstance
+			if not saver then
+				holder:Destroy()
+				return setStatus("This executor has no saver for RBXMX / RBXLX files.")
+			end
+			local fname = (dl and dl.name and dl.name.Text ~= "" and dl.name.Text) or ((who:gsub("[^%w_%-]", "")) .. "_character")
+			pcall(function() if makefolder and isfolder and not isfolder("InstanceX") then makefolder("InstanceX") end end)
+			setStatus("Saving the character as " .. (place and "RBXLX" or "RBXMX") .. " ...")
+			local okS, res = pcall(saver, holder, "InstanceX/" .. fname, { ForceBuiltin = true, PlaceWrap = place, Decompile = false, RemovePlayerCharacters = false, IgnoreDefaultProps = true })
+			pcall(function() holder:Destroy() end)
+			setStatus(okS and string.format("Saved %s (%d parts of the character: body, attached pieces, followers)", tostring(res or fname), groups) or ("Could not save: " .. tostring(res)))
+			return
+		end
 		local code, count, _, _, sk, info = toolCode(model, "model", extras)
 		local relNote = (#ex.fx > 0 or #ex.objs > 0) and string.format(", %d related effects, %d related objects", #ex.fx, #ex.objs) or ""
 		if avatarClone then relNote = relNote .. ", with your normal avatar next to it" end
@@ -47892,12 +48008,22 @@ end]==],
 	})
 	head("Most accurate copy: transform, do every move (M1, abilities, walk, run, jump), un-transform, then press Download")
 	dl = rowOf({
-		{ key = "name", box = "file name (no .lua)", w = 2 },
+		{ key = "name", box = "file name (no extension)", w = 2 },
 		{ text = "Download", color = "SEL", w = 1.1, fn = function()
 			local ch = Players.LocalPlayer.Character
 			if not ch then return setStatus("No character yet.") end
 			-- builds the whole copy from what was recorded (also the transformation, its movement, effects and objects) and saves it as a file
 			task.spawn(function() copyChar(ch, "My", true) end)
+		end },
+		{ text = "RBXMX", w = 0.9, fn = function()
+			local ch = Players.LocalPlayer.Character
+			if not ch then return setStatus("No character yet.") end
+			task.spawn(function() copyChar(ch, "My", "rbxmx") end)
+		end },
+		{ text = "RBXLX", w = 0.9, fn = function()
+			local ch = Players.LocalPlayer.Character
+			if not ch then return setStatus("No character yet.") end
+			task.spawn(function() copyChar(ch, "My", "rbxlx") end)
 		end },
 	})
 	head("Tool rebuild: use Spy > Rec while using a tool, then copy it")
