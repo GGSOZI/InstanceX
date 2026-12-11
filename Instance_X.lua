@@ -6334,7 +6334,7 @@ self.GuiElems.ResizeControls = guiResizeControls
 								else
 									local inputX, inputY = input.Position.X, input.Position.Y
 									local posX, posY = inputX - offX, inputY - offY
-									if posY < 0 then posY = 0 end
+									posX, posY = static.ClampPos(guiMain, posX, posY)
 									guiMain.Position = UDim2.new(0, posX, 0, posY)
 
 									if self.Resizable and self.Alignable then
@@ -7086,6 +7086,9 @@ local count = 0
 
 			window.ClosedSide = nil
 			window.OnActivate:Fire()
+			-- opening a window: pull it fully inside the screen right away (not only on the next check)
+			task.defer(function() pcall(static.FitAll) end)
+			task.delay(0.15, function() pcall(static.FitAll) end)
 		end
 
 				static.SetCollapsed = function(window,val)
@@ -7171,6 +7174,49 @@ local count = 0
 				end
 			end
 			updateWindows()
+		end
+
+		-- where a floating window may be: the whole screen, including the strip under the Roblox top bar (the gui inset),
+		-- but no part of it outside the screen
+		static.ClampPos = function(main, x, y)
+			local ins = 0
+			pcall(function()
+				local sg = main:FindFirstAncestorOfClass("ScreenGui")
+				if sg and not sg.IgnoreGuiInset then ins = game:GetService("GuiService"):GetGuiInset().Y end
+			end)
+			local cam = workspace.CurrentCamera
+			local vp = (cam and cam.ViewportSize.X > 50 and cam.ViewportSize) or (sidesGui and sidesGui.AbsoluteSize) or Vector2.new(800, 600)
+			local w, h = main.AbsoluteSize.X, main.AbsoluteSize.Y
+			x = math.clamp(x, 0, math.max(vp.X - w, 0))
+			y = math.clamp(y, -ins, math.max(vp.Y - ins - h, -ins))
+			return x, y
+		end
+
+		-- keeps every floating window inside the screen: shrinks it when the screen is small, pulls it back when it hangs outside
+		static.FitAll = function()
+			if not sidesGui or not sidesGui.Parent then return end
+			for _,w in ipairs(visibleWindows) do
+				if not w.Closed and not w.Aligned and not w.Minimized and w.GuiElems and w.GuiElems.Main and w.GuiElems.Main.Visible then
+					local main = w.GuiElems.Main
+					local host = (w.Gui and w.Gui.Parent and w.Gui) or sidesGui
+					local vx,vy = host.AbsoluteSize.X,host.AbsoluteSize.Y
+					if vx > 50 and vy > 50 then
+						local nw = math.min(w.SizeX,vx-6)
+						local nh = math.min(w.SizeY,vy-30)
+						w.MinX = math.min(w.MinX or 200,nw)
+						w.MinY = math.min(w.MinY or 200,nh)
+						if nw ~= w.SizeX or nh ~= w.SizeY then w:Resize(nw,nh) end
+						local pos = main.Position
+						if pos.X.Scale == 0 and pos.Y.Scale == 0 then
+							local curX, curY = pos.X.Offset, pos.Y.Offset
+							local px, py = static.ClampPos(main, curX, curY)
+							if math.abs(px-curX) > 0.5 or math.abs(py-curY) > 0.5 then
+								main.Position = UDim2.new(0,px,0,py)
+							end
+						end
+					end
+				end
+			end
 		end
 
 		static.Init = function()
@@ -7267,12 +7313,19 @@ local count = 0
 				for i = 1,#visibleWindows do
 					visibleWindows[i]:MoveInBoundary()
 				end
+				pcall(static.FitAll)
 				updateWindows(true)
 			end)
 
 			sidesGui.DisplayOrder = sideDisplayOrder - 1
 			Lib.ShowGui(sidesGui)
 			updateSideFrames()
+			task.spawn(function()
+				while sidesGui and sidesGui.Parent do
+					task.wait(0.3)
+					pcall(static.FitAll)
+				end
+			end)
 		end
 
 		local mt = {__index = funcs}
@@ -13488,7 +13541,7 @@ local function main()
 	SaveInstance.Init = function()
 		window = Lib.Window.new()
 		window:SetTitle("Game Copy")
-		window:Resize(380,470)
+		window:Resize(340,320)
 		SaveInstance.Window = window
 
 		ListFrame = Instance.new("ScrollingFrame")
@@ -14471,7 +14524,7 @@ local function main()
 	ScriptViewer.Init = function()
 		window = Lib.Window.new()
 		window:SetTitle("Notepad")
-		window:Resize(500,400)
+		window:Resize(420,300)
 		ScriptViewer.Window = window
 
 		codeFrame = Lib.CodeFrame.new()
@@ -14852,7 +14905,7 @@ local function main()
 	SettingsWindow.Init = function()
 		window = Lib.Window.new()
 		window:SetTitle("Settings")
-		window:Resize(300,440)
+		window:Resize(280,320)
 		SettingsWindow.Window = window
 
 		ListFrame = Instance.new("ScrollingFrame")
@@ -18319,16 +18372,23 @@ Main = (function()
 				close.Parent = frame
 				close.MouseButton1Click:Connect(function() OE.close() end)
 
-				local dragging, startIn, startPos = false, nil, nil
+				local dragging, startIn, startPos, startAbs = false, nil, nil, Vector2.zero
 				title.InputBegan:Connect(function(i)
 					if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-						dragging, startIn, startPos = true, i.Position, frame.Position
+						dragging, startIn, startPos, startAbs = true, i.Position, frame.Position, frame.AbsolutePosition
 					end
 				end)
 				OE.conns[#OE.conns + 1] = UIS.InputChanged:Connect(function(i)
 					if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
 						local d = i.Position - startIn
-						frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+						local cam = workspace.CurrentCamera
+						local vp = (cam and cam.ViewportSize) or Vector2.new(800, 600)
+						local sz = frame.AbsoluteSize
+						local wx = math.clamp(startAbs.X + d.X, 0, math.max(vp.X - sz.X, 0))
+						local wy = startAbs.Y + d.Y
+						if wy < 40 then wy = 0 end
+						wy = math.clamp(wy, 0, math.max(vp.Y - sz.Y, 0))
+						frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + (wx - startAbs.X), startPos.Y.Scale, startPos.Y.Offset + (wy - startAbs.Y))
 					end
 				end)
 				OE.conns[#OE.conns + 1] = UIS.InputEnded:Connect(function(i)
@@ -19184,9 +19244,9 @@ Main = (function()
 				win:Resize(w, h)
 				return win
 			end
-			Main.RecorderWin = makeWin("Recorder ++", 300, 360)
-			Main.CopyWin = makeWin("Copy", 430, 340)
-			Main.ToolWin = makeWin("Tool Copy", 420, 340)
+			Main.RecorderWin = makeWin("Recorder ++", 640, 430)
+			Main.CopyWin = makeWin("Copy", 380, 290)
+			Main.ToolWin = makeWin("Tool Copy", 380, 290)
 		end
 
 		if env.readfile and listfiles then
@@ -19527,7 +19587,7 @@ function X.viewSize()
 end
 function X.guiScale()
 	local vp = X.viewSize()
-	return math.clamp(math.min(vp.X / 1100, vp.Y / 540), 1, 3) * (X.GUI_FACTOR[X.guiSize] or 1)
+	return math.clamp(math.min(vp.X / 1100, vp.Y / 540), 0.5, 3) * (X.GUI_FACTOR[X.guiSize] or 1)
 end
 
 local loaded = K.loadSettings()
@@ -21854,6 +21914,24 @@ end
 
 local Th = {
 	list = {
+		{ name = "Cobalt", font = Enum.Font.GothamMedium, bold = Enum.Font.GothamBold, corner = 6, wcorner = 8, c = {
+			win = Color3.fromRGB(15, 15, 15),
+			title = Color3.fromRGB(25, 25, 25),
+			outline = Color3.fromRGB(31, 31, 31),
+			btn = Color3.fromRGB(21, 21, 21),
+			sel = Color3.fromRGB(58, 58, 64),
+			green = Color3.fromRGB(32, 104, 62),
+			text = Color3.fromRGB(255, 255, 255),
+			sub = Color3.fromRGB(160, 160, 160),
+			row1 = Color3.fromRGB(21, 21, 21),
+			row2 = Color3.fromRGB(17, 17, 17),
+			code = Color3.fromRGB(10, 10, 10),
+			danger = Color3.fromRGB(150, 45, 45),
+			anim = Color3.fromRGB(245, 166, 35),
+			vfx = Color3.fromRGB(120, 180, 255),
+			sfx = Color3.fromRGB(100, 210, 130),
+			con = Color3.fromRGB(170, 230, 170),
+		} },
 		{ name = "Dex Dark", font = Enum.Font.SourceSans, bold = Enum.Font.SourceSansBold, corner = 0, wcorner = 4, c = {
 			win = Color3.fromRGB(45, 45, 45),
 			title = Color3.fromRGB(52, 52, 52),
@@ -22038,7 +22116,11 @@ local Th = {
 }
 Th.byName = {}
 for _, t in ipairs(Th.list) do Th.byName[t.name] = t end
-Th.cur = Th.byName[loaded and loaded.theme or ""] or Th.list[1]
+local wantTheme = loaded and loaded.theme
+-- the Recorder starts with the normal Dex colors now. The old default (Cobalt, nearly black) and the "Custom" name that
+-- used to fall back to Cobalt are moved to Dex Dark once; a Cobalt picked after this change is kept (themeV = 2)
+if wantTheme == nil or wantTheme == "" or (wantTheme == "Cobalt" and not (loaded and loaded.themeV == 2)) then wantTheme = "Dex Dark" end
+Th.cur = Th.byName[wantTheme] or Th.byName["Dex Dark"] or Th.list[1]
 Th.font, Th.bold = Th.cur.font, Th.cur.bold
 Th.rerender = {}
 
@@ -22363,11 +22445,11 @@ local function isMove(input)
 end
 
 local function makeDraggable(target, handle, onClick, conns)
-	local dragging, startMouse, startPos, moved = false, nil, nil, false
+	local dragging, startMouse, startPos, startAbs, moved = false, nil, nil, Vector2.zero, false
 	handle.InputBegan:Connect(function(input)
 		if K.isPress(input) then
 			dragging, moved = true, false
-			startMouse, startPos = input.Position, target.Position
+			startMouse, startPos, startAbs = input.Position, target.Position, target.AbsolutePosition
 			input.Changed:Connect(function()
 				if input.UserInputState == Enum.UserInputState.End then
 					dragging = false
@@ -22380,9 +22462,17 @@ local function makeDraggable(target, handle, onClick, conns)
 		if dragging and isMove(input) then
 			local d = input.Position - startMouse
 			if math.abs(d.X) + math.abs(d.Y) > 5 then moved = true end
+			-- the window can reach the very top of the screen (the cursor / finger cannot go under the Roblox top bar,
+			-- so near the top it snaps flush) but no part of it goes outside the screen
+			local vp = gui.AbsoluteSize
+			local sz = target.AbsoluteSize
+			local wx = math.clamp(startAbs.X + d.X, 0, math.max(vp.X - sz.X, 0))
+			local wy = startAbs.Y + d.Y
+			if wy < 40 then wy = 0 end
+			wy = math.clamp(wy, 0, math.max(vp.Y - sz.Y, 0))
 			target.Position = UDim2.new(
-				startPos.X.Scale, startPos.X.Offset + d.X,
-				startPos.Y.Scale, startPos.Y.Offset + d.Y
+				startPos.X.Scale, startPos.X.Offset + (wx - startAbs.X),
+				startPos.Y.Scale, startPos.Y.Offset + (wy - startAbs.Y)
 			)
 		end
 	end))
@@ -22542,9 +22632,13 @@ local function createWindow(opts)
 	table.insert(conns, UserInputService.InputChanged:Connect(function(input)
 		if resizing and isMove(input) then
 			local d = (input.Position - rStart) / X.guiScale()
+			local sc2 = X.guiScale()
+			local vp2, ap2 = gui.AbsoluteSize, frame.AbsolutePosition
+			local capX = math.max((vp2.X - ap2.X) / sc2, opts.minSize.X)
+			local capY = math.max((vp2.Y - ap2.Y) / sc2, opts.minSize.Y)
 			frame.Size = UDim2.fromOffset(
-				math.max(opts.minSize.X, rSize.X + d.X),
-				math.max(opts.minSize.Y, rSize.Y + d.Y)
+				math.min(math.max(opts.minSize.X, rSize.X + d.X), capX),
+				math.min(math.max(opts.minSize.Y, rSize.Y + d.Y), capY)
 			)
 		end
 	end))
@@ -22620,6 +22714,29 @@ local function createWindow(opts)
 		end
 	end)
 
+	-- opening / resizing / rotating: the window is always pulled fully inside the screen
+	do
+		local keeping = false
+		local function keepIn()
+			if keeping or not frame.Parent or not frame.Visible then return end
+			local vp = gui.AbsoluteSize
+			local p, sz = frame.AbsolutePosition, frame.AbsoluteSize
+			if vp.X < 50 or vp.Y < 50 or sz.X < 1 or sz.Y < 1 then return end
+			local nx = math.clamp(p.X, 0, math.max(vp.X - sz.X, 0))
+			local ny = math.clamp(p.Y, 0, math.max(vp.Y - sz.Y, 0))
+			if math.abs(nx - p.X) > 0.5 or math.abs(ny - p.Y) > 0.5 then
+				keeping = true
+				local pos = frame.Position
+				frame.Position = UDim2.new(pos.X.Scale, pos.X.Offset + (nx - p.X), pos.Y.Scale, pos.Y.Offset + (ny - p.Y))
+				keeping = false
+			end
+		end
+		table.insert(conns, frame:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() task.defer(keepIn) end))
+		table.insert(conns, frame:GetPropertyChangedSignal("AbsolutePosition"):Connect(function() task.defer(keepIn) end))
+		table.insert(conns, frame:GetPropertyChangedSignal("Visible"):Connect(function() task.defer(keepIn) end))
+		task.defer(keepIn)
+		task.delay(0.2, keepIn)
+	end
 	makeDraggable(frame, titleBar, nil, conns)
 	if topMini then
 		mini.MouseButton1Click:Connect(function() win.setMinimized(false) end)
@@ -22646,10 +22763,30 @@ function X.setGuiSize(name)
 				local nw = math.min(w, math.max((vp.X - 16) / sc, 200))
 				local nh = math.min(h, math.max(vp.Y * 0.8 / sc, 180))
 				if nw ~= w or nh ~= h then o.Size = UDim2.fromOffset(nw, nh) end
+				local pos = o.Position
+				if pos.X.Scale == 0 and pos.Y.Scale == 0 then
+					local sw, sh = o.Size.X.Offset * sc, o.Size.Y.Offset * sc
+					local nx = math.clamp(pos.X.Offset, 0, math.max(vp.X - sw, 0))
+					local ny = math.clamp(pos.Y.Offset, 0, math.max(vp.Y - sh, 0))
+					if nx ~= pos.X.Offset or ny ~= pos.Y.Offset then o.Position = UDim2.fromOffset(nx, ny) end
+				end
 			end
 		end
 	end
 end
+
+-- auto fit: when the screen size changes (rotate the phone, resize the window) every GUI is scaled and pulled back inside
+task.spawn(function()
+	local last
+	while Run.alive do
+		task.wait(0.5)
+		local okV, vp = pcall(X.viewSize)
+		if okV and (not last or (vp - last).Magnitude > 2) then
+			last = vp
+			pcall(X.setGuiSize, X.guiSize)
+		end
+	end
+end)
 
 local KW, BI = {}, {}
 for w in ("and break do else elseif end false for function if in local nil not or repeat return then true until while continue"):gmatch("%S+") do
@@ -23199,8 +23336,8 @@ end
 
 local savedWin = loaded and type(loaded.window) == "table" and loaded.window or {}
 local viewport = (workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize) or Vector2.new(900, 600)
-local winW = math.clamp(tonumber(savedWin.w) or 440, 300, math.max(viewport.X - 10, 300))
-local winH = math.clamp(tonumber(savedWin.h) or 380, 240, math.max(viewport.Y * 0.8, 240))
+local winW = math.clamp(tonumber(savedWin.w) or 560, 300, math.max(viewport.X - 10, 300))
+local winH = math.clamp(tonumber(savedWin.h) or 340, 240, math.max(viewport.Y * 0.8, 240))
 local winPos = UDim2.new(0.5, -winW / 2, 0.5, -winH / 2)
 if tonumber(savedWin.x) and tonumber(savedWin.y) then
 	winPos = UDim2.fromOffset(
@@ -23215,7 +23352,7 @@ local mainWin = createWindow({
 	title = "Recorder ++  -  Animation Logger",
 	size = Vector2.new(winW, winH),
 	pos = winPos,
-	minSize = Vector2.new(360, 340),
+	minSize = Vector2.new(300, 260),
 	miniText = "LOG",
 	topMini = true,
 	dexSide = true,
@@ -23270,42 +23407,63 @@ local function toClip(text, what)
 	return copied
 end
 
+-- the options (tabs) are one row on the TOP of the Recorder: swipe / mouse wheel to scroll the row
 local tabBar = Instance.new("ScrollingFrame")
 tabBar.Position = UDim2.new(0, 0, 0, 0)
-tabBar.Size = UDim2.new(1, 0, 0, 26)
+tabBar.Size = UDim2.new(1, 0, 0, 34)
 tabBar.BackgroundColor3 = C.title
 tabBar.BackgroundTransparency = 0
 tabBar:SetAttribute("NoCorner", true)
 tabBar.BorderSizePixel = 0
 tabBar.ScrollBarThickness = 0
+tabBar.ScrollBarImageTransparency = 1
 tabBar.CanvasSize = UDim2.new()
 tabBar.AutomaticCanvasSize = Enum.AutomaticSize.X
 tabBar.ScrollingDirection = Enum.ScrollingDirection.X
+tabBar.ElasticBehavior = Enum.ElasticBehavior.Never
 tabBar.Parent = content
 local tabLayout = Instance.new("UIListLayout")
 tabLayout.FillDirection = Enum.FillDirection.Horizontal
-tabLayout.Padding = UDim.new(0, 3)
+tabLayout.Padding = UDim.new(0, 2)
+tabLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
 tabLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+tabLayout.SortOrder = Enum.SortOrder.LayoutOrder
 tabLayout.Parent = tabBar
+do
+	local tp = Instance.new("UIPadding")
+	tp.PaddingLeft = UDim.new(0, 4)
+	tp.PaddingRight = UDim.new(0, 4)
+	tp.Parent = tabBar
+	tabBar.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseWheel then
+			local maxX = math.max(tabBar.AbsoluteCanvasSize.X - tabBar.AbsoluteWindowSize.X, 0)
+			tabBar.CanvasPosition = Vector2.new(math.clamp(tabBar.CanvasPosition.X - input.Position.Z * 70, 0, maxX), 0)
+		end
+	end)
+end
 
 local TAB_DEFS = {
 	{ "Anim", "Animations" }, { "Movement", "Movement" }, { "VFX", "VFX" }, { "SFX", "SFX" }, { "OBJ", "OBJ" }, { "Model", "Model" }, { "Search", "Search" }, { "Explorer", "Explorer" }, { "Saved", "Saved" }, { "NPC", "NPC Hit" }, { "Design", "Design Script" },
 	{ "Filters", "Filters" }, { "Settings", "Settings" }, { "Console", "Console" },
 }
 local tabButtons, tabNames = {}, {}
-for _, def in ipairs(TAB_DEFS) do
+for tabIdx, def in ipairs(TAB_DEFS) do
 	local b = K.newButton(tabBar, def[2], C.title)
-	b.Size = UDim2.new(0, 0, 0, 26)
-	b.BorderSizePixel = 0
 	b.AutomaticSize = Enum.AutomaticSize.X
+	b.Size = UDim2.new(0, 0, 0, 28)
+	b.BorderSizePixel = 0
+	b.TextScaled = false
+	b.TextSize = 14
+	b.LayoutOrder = tabIdx
+	b:SetAttribute("KeepSize", true)
 	local pad = Instance.new("UIPadding")
-	pad.PaddingLeft = UDim.new(0, 9)
-	pad.PaddingRight = UDim.new(0, 9)
+	pad.PaddingLeft = UDim.new(0, 10)
+	pad.PaddingRight = UDim.new(0, 10)
 	pad.Parent = b
 	local hl = Instance.new("Frame")
 	hl.Name = "Hl"
-	hl.Size = UDim2.new(1, 18, 0, 2)
-	hl.Position = UDim2.new(0, -9, 1, -2)
+	hl.Size = UDim2.new(1, 20, 0, 3)
+	hl.Position = UDim2.new(0, -10, 1, -3)
 	hl.BackgroundColor3 = Color3.fromRGB(0, 170, 255)
 	hl.BorderSizePixel = 0
 	hl.Visible = false
@@ -23320,8 +23478,8 @@ for _, n in ipairs({ "Explorer" }) do
 end
 
 local pageHost = Instance.new("Frame")
-pageHost.Position = UDim2.new(0, 4, 0, 32)
-pageHost.Size = UDim2.new(1, -8, 1, -60)
+pageHost.Position = UDim2.new(0, 4, 0, 38)
+pageHost.Size = UDim2.new(1, -8, 1, -66)
 pageHost.BackgroundTransparency = 1
 pageHost.Parent = content
 
@@ -23485,8 +23643,10 @@ local function makeLogPage(kind)
 	search:GetPropertyChangedSignal("Text"):Connect(function() applyFilter(kind) end)
 
 	local n = #btns
+	local rowBtns = {}
 	for i, def in ipairs(btns) do
 		local b = K.newButton(page, def[1], C.btn)
+		rowBtns[#rowBtns + 1] = b
 		b.Size = UDim2.new(1 / n, -math.floor(4 * (n - 1) / n + 0.5), 0, 26)
 		b.Position = UDim2.new((i - 1) / n, math.floor((i - 1) * 4 / n + 0.5), 0, 32)
 		b.TextScaled = true
@@ -23526,6 +23686,7 @@ local function makeLogPage(kind)
 	end
 
 	lists[kind] = newList(page, UDim2.new(0, 0, 0, hasDL and 92 or 62), UDim2.new(1, 0, 1, hasDL and -92 or -62))
+	if kind == "Anim" then X.animParts = { page = page, search = search, btns = rowBtns, list = lists[kind] } end
 end
 makeLogPage("Anim")
 makeLogPage("VFX")
@@ -24919,7 +25080,7 @@ end
 
 local selectedRow
 
-local function addEntry(kind, key, title, detail, copyText, actions, titleColor)
+local function addEntry(kind, key, title, detail, copyText, actions, titleColor, meta)
 	if not Run.alive or (paused and kind ~= "Search") then return end
 	if uniqueOnly then
 		if seenKeys[kind][key] then return end
@@ -24960,7 +25121,8 @@ local function addEntry(kind, key, title, detail, copyText, actions, titleColor)
 	label.TextXAlignment = Enum.TextXAlignment.Left
 	label.TextYAlignment = Enum.TextYAlignment.Top
 	label.Font = Th.font
-	label.TextSize = 16
+	label.TextSize = (kind == "Anim" and meta) and 14 or 16
+	if kind == "Anim" and meta then label:SetAttribute("KeepSize", true) end
 	label.TextColor3 = C.text
 	label.LayoutOrder = 1
 	local labelPad = Instance.new("UIPadding")
@@ -24973,6 +25135,7 @@ local function addEntry(kind, key, title, detail, copyText, actions, titleColor)
 		if selectedRow and selectedRow.Parent then selectedRow.BackgroundColor3 = rowBase[selectedRow] end
 		selectedRow = row
 		row.BackgroundColor3 = C.sel
+		if kind == "Anim" and meta and X.animSelect then pcall(X.animSelect, key, actions, meta, title) end
 	end)
 
 		local lastExtra, badge
@@ -24982,7 +25145,16 @@ local function addEntry(kind, key, title, detail, copyText, actions, titleColor)
 		local tcol = K.hex(titleColor and Th.remap(titleColor) or C.text)
 		local ttl = K.esc(title) .. (badge and string.format('  <font color="#8fd3ff">[%s]</font>', K.esc(badge)) or "")
 		local text
-		if X.compact then
+		if kind == "Anim" and meta and X.animCounts then
+			local ns, nv, no, nm, nt = X.animCounts(key)
+			text = string.format('<font color="%s"><b>%s</b></font>  <font color="%s">%.2fs</font>', tcol, K.esc(meta.name or title), K.hex(C.sub), tonumber(meta.len) or 0)
+			text ..= string.format('\n<font color="%s">%s | %s | by %s</font>', K.hex(C.sub), K.esc(meta.loc or "?"), K.esc(meta.rig or "?"), K.esc(meta.who or title))
+			text ..= string.format('\n<font color="#8fd3ff">%d sfx | %d vfx | %d obj | %d model | %d total</font>', ns, nv, no, nm, nt)
+			if extra and not X.compact then
+				local ex = tostring(extra):match("^[^\n]*") or ""
+				if ex ~= "" then text ..= '\n<font color="#8fd3ff">' .. K.esc(ex) .. "</font>" end
+			end
+		elseif X.compact then
 			local first = detail:match("^[^\n]*") or detail
 			text = string.format('<font color="%s"><b>%s</b></font>  <font color="%s">%s</font>', tcol, ttl, K.hex(C.sub), K.esc(first))
 		else
@@ -25030,6 +25202,7 @@ local function addEntry(kind, key, title, detail, copyText, actions, titleColor)
 		table.insert(groups[ln], a)
 	end
 	table.sort(lineNos)
+	if kind == "Anim" and meta then lineNos = {} end
 
 	for _, ln in ipairs(lineNos) do
 		local list = groups[ln]
@@ -25220,6 +25393,184 @@ local function requestDetail(id, cb, progress)
 		detailWorking = false
 	end)
 end
+
+-- ===== Animations tab (Cobalt look): tabs on the left | logged animations in the middle | options on the right =====
+function X.animCounts(id)
+	local s, v, o, m = 0, 0, 0, 0
+	local fx = animFX[id]
+	if fx and #fx > 0 then
+		for _, e in ipairs(fx) do
+			local k = e.kind
+			if k == "sfx" then s += 1 elseif k == "vfx" then v += 1 elseif k == "obj" or k == "gui" then o += 1 elseif k == "model" then m += 1 end
+		end
+	elseif X.fxN[id] then
+		s, v = X.fxN[id].s or 0, X.fxN[id].v or 0
+	end
+	return s, v, o, m, s + v + o + m
+end
+
+function X.animBuild(P)
+	local page, search, btns, list = P.page, P.search, P.btns, P.list
+	local U = { id = nil }
+	X.animUI = U
+
+	local bar = Instance.new("Frame")
+	bar.BackgroundTransparency = 1
+	bar.Parent = page
+	local bg = Instance.new("UIGridLayout")
+	bg.CellSize = UDim2.new(1 / 3, -4, 0, 28)
+	bg.CellPadding = UDim2.new(0, 4, 0, 4)
+	bg.SortOrder = Enum.SortOrder.LayoutOrder
+	bg.Parent = bar
+	for i, b in ipairs(btns) do
+		b.LayoutOrder = i
+		b.Parent = bar
+	end
+
+	local right = Instance.new("Frame")
+	right.BackgroundColor3 = C.code
+	right.BorderSizePixel = 0
+	right.Parent = page
+	local rs = Instance.new("UIStroke")
+	rs.Color = Color3.fromRGB(31, 31, 31)
+	rs.Thickness = 1
+	rs.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	rs.Parent = right
+
+	local info = Instance.new("TextLabel")
+	info.Position = UDim2.new(0, 10, 0, 8)
+	info.Size = UDim2.new(1, -20, 0, 64)
+	info.BackgroundTransparency = 1
+	info.RichText = true
+	info.TextColor3 = C.text
+	info.Font = Th.font
+	info.TextSize = 15
+	info:SetAttribute("KeepSize", true)
+	info.TextWrapped = true
+	info.TextXAlignment = Enum.TextXAlignment.Left
+	info.TextYAlignment = Enum.TextYAlignment.Top
+	info.Text = "Options\nTap an animation in the list to pick it."
+	info.Parent = right
+	U.info = info
+
+	local gridHost = Instance.new("ScrollingFrame")
+	gridHost.Position = UDim2.new(0, 6, 0, 76)
+	gridHost.Size = UDim2.new(1, -12, 1, -82)
+	gridHost.BackgroundTransparency = 1
+	gridHost.BorderSizePixel = 0
+	gridHost.ScrollBarThickness = 4
+	gridHost.CanvasSize = UDim2.new()
+	gridHost.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	gridHost.ScrollingDirection = Enum.ScrollingDirection.Y
+	gridHost.Parent = right
+	local gl = Instance.new("UIGridLayout")
+	gl.CellSize = UDim2.new(0.5, -4, 0, 36)
+	gl.CellPadding = UDim2.new(0, 6, 0, 6)
+	gl.SortOrder = Enum.SortOrder.LayoutOrder
+	gl.Parent = gridHost
+	U.grid = gridHost
+
+	local function styleBtn(b, primary)
+		b.TextSize = 15
+		b.TextWrapped = true
+		b.Font = Th.font
+		b:SetAttribute("KeepSize", true)
+		local st = Instance.new("UIStroke")
+		st.Color = Color3.fromRGB(31, 31, 31)
+		st.Thickness = 1
+		st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+		st.Parent = b
+		if primary then
+			K.paint(b, Color3.fromRGB(255, 255, 255))
+			b.TextColor3 = Color3.fromRGB(0, 0, 0)
+			b.TextTransparency = 0
+		end
+	end
+	U.styleBtn = styleBtn
+
+	local resetAll = K.newButton(gridHost, "Reset ALL FX", C.danger)
+	resetAll.LayoutOrder = 1000
+	resetAll:SetAttribute("Global", true)
+	styleBtn(resetAll)
+	resetAll.MouseButton1Click:Connect(function()
+		X.confirm("Reset every anim FX?", "This clears the recorded VFX / SFX / objects and your FX edits of ALL logged animations.", function() X.resetAllFX() end, "Reset all")
+	end)
+
+	local function layout()
+		local W, H = page.AbsoluteSize.X, page.AbsoluteSize.Y
+		if W < 10 or H < 10 then return end
+		search.Size = UDim2.new(1, 0, 0, 30)
+		search.TextSize = 15
+		if W >= 440 then
+			local lw = math.floor(W * 0.52)
+			search.Size = UDim2.fromOffset(lw, 30)
+			bar.Position = UDim2.fromOffset(0, 34)
+			bar.Size = UDim2.fromOffset(lw, 60)
+			list.Position = UDim2.fromOffset(0, 98)
+			list.Size = UDim2.fromOffset(lw, math.max(H - 98, 40))
+			right.Position = UDim2.fromOffset(lw + 8, 0)
+			right.Size = UDim2.fromOffset(W - lw - 8, H)
+		else
+			bar.Position = UDim2.fromOffset(0, 34)
+			bar.Size = UDim2.new(1, 0, 0, 60)
+			local rest = math.max(H - 98, 160)
+			local lh = math.floor(rest * 0.5)
+			list.Position = UDim2.fromOffset(0, 98)
+			list.Size = UDim2.new(1, 0, 0, lh)
+			right.Position = UDim2.fromOffset(0, 98 + lh + 6)
+			right.Size = UDim2.new(1, 0, 0, rest - lh - 6)
+		end
+	end
+	page:GetPropertyChangedSignal("AbsoluteSize"):Connect(layout)
+	layout()
+	task.defer(layout)
+end
+
+function X.animSelect(id, actions, meta, title)
+	local U = X.animUI
+	if not U then return end
+	U.id, U.actions, U.meta, U.title = id, actions, meta, title
+	meta = meta or {}
+	local ns, nv, no, nm, nt = X.animCounts(id)
+	U.info.Text = string.format("<b>%s</b>   %.2fs\n%s | %s | by %s\n%d sfx | %d vfx | %d obj | %d model | %d total",
+		K.esc(tostring(meta.name or title or id)), tonumber(meta.len) or 0, K.esc(tostring(meta.loc or "?")), K.esc(tostring(meta.rig or "?")),
+		K.esc(tostring(meta.who or "?")), ns, nv, no, nm, nt)
+
+	for _, o in ipairs(U.grid:GetChildren()) do
+		if o:IsA("GuiButton") and not o:GetAttribute("Global") then o:Destroy() end
+	end
+	local states = {}
+	local function refreshStates()
+		for _, st in ipairs(states) do
+			if st.b.Parent then
+				local ok, txt, on = pcall(st.a.state)
+				if ok then
+					st.b.Text = txt
+					K.paint(st.b, on and C.danger or Th.remap(st.a.color or C.btn))
+				end
+			end
+		end
+	end
+	for i, a in ipairs(actions) do
+		local b = K.newButton(U.grid, a.text == "VIEW FULL CODE" and "View full code" or (a.text or ""), a.color or C.btn)
+		b.LayoutOrder = i
+		U.styleBtn(b, i == 1)
+		if a.state then table.insert(states, { a = a, b = b }) end
+		b.MouseButton1Click:Connect(function()
+			local ok, err = pcall(a.fn, b)
+			if not ok then
+				out("Error: " .. tostring(err))
+				K.flash(b, "Fail")
+			end
+			if #states > 0 then
+				task.delay(0.15, refreshStates)
+				task.delay(1.6, refreshStates)
+			end
+		end)
+	end
+	refreshStates()
+end
+X.animBuild(X.animParts)
 
 local function requestRbxmx(id, cb)
 	requestDetail(id, function(ok, res)
@@ -28287,6 +28638,18 @@ function X.resetFX(id, btn)
 	out("FX of this animation cleared. Play the move again to record it fresh.")
 end
 
+function X.resetAllFX()
+	local ids, n = {}, 0
+	for id in pairs(animFX) do ids[id] = true end
+	for id in pairs(X.fxEdit) do ids[id] = true end
+	for id in pairs(entriesById) do ids[id] = true end
+	for id in pairs(ids) do
+		pcall(X.resetFX, id)
+		n += 1
+	end
+	out(string.format("FX of %d animation(s) cleared. Play the moves again to record them fresh.", n))
+end
+
 X.logOut = out
 
 local function logAnim(animator, track)
@@ -28450,7 +28813,15 @@ local function logAnim(animator, track)
 		end, nil, 2),
 	}
 
-	local ent = addEntry("Anim", id, ownerName, detail, id, actions, C.anim)
+	local meta = { name = track.Name, len = track.Length, who = (owner and owner == lp.Character) and (ownerName .. " (you)") or ownerName, loc = "?", rig = "?" }
+	pcall(function()
+		if owner then
+			meta.loc = owner.Parent and owner.Parent.Name or "?"
+			local h0 = owner:FindFirstChildOfClass("Humanoid")
+			if h0 then meta.rig = (h0.RigType == Enum.HumanoidRigType.R15) and "R15" or "R6" end
+		end
+	end)
+	local ent = addEntry("Anim", id, ownerName, detail, id, actions, C.anim, meta)
 	if ent then
 		entriesById[id] = entriesById[id] or {}
 		table.insert(entriesById[id], ent)
@@ -31211,6 +31582,67 @@ function X.mkTool(bar, text, w, color, fn)
 	return b
 end
 
+function X.mkPopup(parent, y, h)
+	local f = Instance.new("ScrollingFrame")
+	f.Position = UDim2.new(0, 6, 0, y)
+	f.Size = UDim2.new(1, -12, 0, h)
+	f.BackgroundColor3 = C.win
+	f.BorderSizePixel = 1
+	f.BorderColor3 = C.outline
+	f.ZIndex = 20
+	f.Visible = false
+	f.Active = true
+	f.ScrollBarThickness = 4
+	f.CanvasSize = UDim2.new()
+	f.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	f.ScrollingDirection = Enum.ScrollingDirection.Y
+	f.Parent = parent
+	local l = Instance.new("UIListLayout")
+	l.FillDirection = Enum.FillDirection.Horizontal
+	l.Wraps = true
+	l.Padding = UDim.new(0, 4)
+	l.SortOrder = Enum.SortOrder.LayoutOrder
+	l.Parent = f
+	local pd = Instance.new("UIPadding")
+	pd.PaddingLeft, pd.PaddingRight, pd.PaddingTop, pd.PaddingBottom = UDim.new(0, 4), UDim.new(0, 4), UDim.new(0, 4), UDim.new(0, 4)
+	pd.Parent = f
+	return f
+end
+
+function X.mkPopTool(pop, text, w, color, fn)
+	local b = X.mkTool(pop, text, w, color, function(btn)
+		pop.Visible = false
+		fn(btn)
+	end)
+	b.ZIndex = 21
+	return b
+end
+
+-- clear every effect of one kind (or all of them) from the FX editor of the open animation
+function X.edDeleteKind(kind)
+	local E = X.ed
+	if not E then return end
+	local function isModel(e) return e.kind == "model" or (e.kind == "obj" and tostring(e.class) == "Model") end
+	local n = 0
+	X.edChange(function()
+		for i = #E.events, 1, -1 do
+			local e = E.events[i]
+			local k = tostring(e.kind)
+			local drop
+			if kind == "all" then drop = k ~= "cam"
+			elseif kind == "model" then drop = isModel(e)
+			elseif kind == "obj" then drop = (k == "obj" or k == "gui") and not isModel(e)
+			else drop = k == kind end
+			if drop then
+				table.remove(E.events, i)
+				n += 1
+			end
+		end
+		E.sel = nil
+	end)
+	out(n > 0 and string.format("Deleted %d %s effect(s) from this animation. Undo brings them back.", n, kind) or ("No " .. kind .. " effects in this animation."))
+end
+
 X.LANEH = 20
 
 function X.edSnap(E)
@@ -31423,7 +31855,7 @@ end
 function X.edLayout()
 	local E = X.ed
 	if not E then return end
-	local y = 44
+	local y = 78
 	E.tl.Position = UDim2.new(0, 6, 0, y)
 	E.tl.Size = UDim2.new(1, -12, 0, E.tlH)
 	y += E.tlH + 4
@@ -32054,8 +32486,8 @@ function X.edOpen(id)
 	local list = X.fxEdit[id] or fxWindows.rawFor(id) or {}
 	local win = createWindow({
 		title = "FX Editor - " .. K.animName(id),
-		size = Vector2.new(520, 430),
-		pos = UDim2.new(0.5, -260, 0.5, -215),
+		size = Vector2.new(480, 400),
+		pos = UDim2.new(0.5, -240, 0.5, -200),
 		minSize = Vector2.new(300, 260),
 		miniText = "FX",
 		onClose = function() X.ed = nil end,
@@ -32065,12 +32497,12 @@ function X.edOpen(id)
 		undo = {}, redo = {}, filter = "all", query = "", tlH = 120,
 	}
 	X.ed = E
+	E.ui = {}
 	local content = win.content
 
 	local bar = X.mkBar(content, 6, 34)
 	X.mkTool(bar, "Copy Everything", 120, C.sel, function(b) X.copyAnim(id, "all", b, "Copy Everything") end)
 	X.mkTool(bar, "Preview", 68, C.green, function() X.pvOpen(id) end)
-	E.ui = {}
 	E.ui.play = X.mkTool(bar, "Play", 66, C.green, function()
 		local P = X.tpEnsure(id)
 		if P then X.tpToggle(P) end
@@ -32079,11 +32511,33 @@ function X.edOpen(id)
 		local P = X.tpEnsure(id)
 		if P then X.tpSeek(P, 0, true) end
 	end)
-	X.mkTool(bar, "3D View", 70, C.sel, function() X.v3Open(id) end)
 	X.mkTool(bar, "Save", 54, C.green, function(b) X.edsSave(id, b) end)
-	X.mkTool(bar, "Rename", 66, C.btn, function() X.renameAnim(id) end)
-	X.mkTool(bar, "Bulk", 50, C.btn, function() X.edBulk() end)
-	X.mkTool(bar, "Find related", 96, C.green, function(b)
+	X.mkTool(bar, "Undo", 54, C.btn, function() X.edUndo() end)
+	X.mkTool(bar, "Redo", 54, C.btn, function() X.edRedo() end)
+	X.mkTool(bar, "Reset", 56, C.btn, function() X.edReset() end)
+	X.mkTool(bar, "Saved", 56, C.btn, function() X.edRevertSaved() end)
+	E.timeLbl = X.mkLabel(bar, "0.00s", 54)
+	local pop
+	X.mkTool(bar, "More", 56, C.sel, function(b)
+		pop.Visible = not pop.Visible
+		b.Text = pop.Visible and "Close" or "More"
+	end)
+
+	local bar2 = X.mkBar(content, 40, 34)
+	E.bar2 = bar2
+	X.mkLabel(bar2, "Delete all:", 70)
+	for _, d in ipairs({ { "SFX", "sfx" }, { "VFX", "vfx" }, { "OBJ", "obj" }, { "Model", "model" }, { "All FX", "all" } }) do
+		X.mkTool(bar2, d[1], 54, C.danger, function() X.edDeleteKind(d[2]) end)
+	end
+	X.mkTool(bar2, "Reset every anim FX", 130, C.btn, function()
+		X.confirm("Reset every anim FX?", "This clears the recorded VFX / SFX / objects and your FX edits of ALL logged animations.", function() X.resetAllFX() end, "Reset all")
+	end)
+	pop = X.mkPopup(content, 40, 110)
+	E.pop = pop
+	X.mkPopTool(pop, "3D View", 70, C.sel, function() X.v3Open(id) end)
+	X.mkPopTool(pop, "Rename", 66, C.btn, function() X.renameAnim(id) end)
+	X.mkPopTool(pop, "Bulk", 50, C.btn, function() X.edBulk() end)
+	X.mkPopTool(pop, "Find related", 96, C.green, function(b)
 		if b:GetAttribute("busy") then return end
 		b:SetAttribute("busy", true)
 		local old = b.Text
@@ -32114,17 +32568,14 @@ function X.edOpen(id)
 			end
 		end)
 	end)
-	X.mkTool(bar, "+ FX/OBJ", 76, C.green, function() X.edAdd() end)
-	X.mkTool(bar, "Public SFX", 88, C.green, function(b) X.pubSfx.fixEditor(b) end)
-	X.mkTool(bar, "Swap SFX", 80, C.btn, function()
+	X.mkPopTool(pop, "+ FX/OBJ", 76, C.green, function() X.edAdd() end)
+	X.mkPopTool(pop, "Public SFX", 88, C.green, function(b) X.pubSfx.fixEditor(b) end)
+	X.mkPopTool(pop, "Swap SFX", 80, C.btn, function()
 		local src, commit = X.pubSfx.editorOps()
 		X.pubSfx.openManual(K.animName(id), src, commit)
 	end)
-	E.timeLbl = X.mkLabel(bar, "0.00s", 54)
-	X.mkTool(bar, "Anim Editor", 94, C.sel, function() X.aeOpen(id) end)
-	X.mkTool(bar, "Undo", 54, C.btn, function() X.edUndo() end)
-	X.mkTool(bar, "Redo", 54, C.btn, function() X.edRedo() end)
-	X.mkTool(bar, "Capture", 70, C.btn, function(b)
+	X.mkPopTool(pop, "Anim Editor", 94, C.sel, function() X.aeOpen(id) end)
+	X.mkPopTool(pop, "Capture", 70, C.btn, function(b)
 		X.capture(id, b, function()
 			if X.ed == E and not X.fxEdit[id] then
 				E.events = fxWindows.rawFor(id) or {}
@@ -32132,29 +32583,27 @@ function X.edOpen(id)
 			end
 		end)
 	end)
-	X.mkTool(bar, "Reset", 56, C.btn, function() X.edReset() end)
-	X.mkTool(bar, "Saved", 56, C.btn, function() X.edRevertSaved() end)
-	X.mkTool(bar, "Library", 66, C.sel, function() X.libOpen() end)
-	X.mkTool(bar, "All to lib", 76, C.green, function(b)
+	X.mkPopTool(pop, "Library", 66, C.sel, function() X.libOpen() end)
+	X.mkPopTool(pop, "All to lib", 76, C.green, function(b)
 		local vis = X.edVisible()
 		local list = {}
 		for _, e in ipairs(vis) do list[#list + 1] = e end
 		X.libSave(list, K.animName(id) .. " FX", b)
 	end)
-	X.mkTool(bar, "Zoom -", 60, C.btn, function()
+	X.mkPopTool(pop, "Zoom -", 60, C.btn, function()
 		E.pps = math.max(40, E.pps - 30)
 		X.edDraw()
 	end)
-	X.mkTool(bar, "Zoom +", 60, C.btn, function()
+	X.mkPopTool(pop, "Zoom +", 60, C.btn, function()
 		E.pps = math.min(400, E.pps + 30)
 		X.edDraw()
 	end)
-	X.mkTool(bar, "Blocked: Hidden", 118, C.btn, function(b)
+	X.mkPopTool(pop, "Blocked: Hidden", 118, C.btn, function(b)
 		E.showBlocked = not E.showBlocked or nil
 		b.Text = E.showBlocked and "Blocked: Shown" or "Blocked: Hidden"
 		X.edRefresh()
 	end)
-	X.mkTool(bar, "Timeline: Short", 118, C.btn, function(b)
+	X.mkPopTool(pop, "Timeline: Short", 118, C.btn, function(b)
 		E.tlH = (E.tlH == 120) and 220 or 120
 		b.Text = E.tlH == 120 and "Timeline: Short" or "Timeline: Tall"
 		X.edLayout()
@@ -33177,8 +33626,8 @@ function X.aeOpen(id)
 	X.aeClose()
 	local win = createWindow({
 		title = "Anim Editor - " .. K.animName(id),
-		size = Vector2.new(500, 470),
-		pos = UDim2.new(0.5, -250, 0.5, -235),
+		size = Vector2.new(440, 410),
+		pos = UDim2.new(0.5, -220, 0.5, -205),
 		minSize = Vector2.new(300, 260),
 		miniText = "AE",
 		onClose = function()
@@ -33202,16 +33651,23 @@ function X.aeOpen(id)
 	end)
 	X.mkTool(tb, "Reset all", 70, C.btn, function() X.aeResetAll(A) end)
 	X.mkTool(tb, "Saved", 56, C.btn, function() X.aeRevertSaved(A) end)
-	X.mkTool(tb, "Run on me", 80, C.btn, function(b)
+	X.mkTool(tb, "Save", 54, C.green, function(b) X.edsSave(id, b) end)
+	local aePop
+	X.mkTool(tb, "More", 56, C.sel, function(b)
+		aePop.Visible = not aePop.Visible
+		b.Text = aePop.Visible and "Close" or "More"
+	end)
+	aePop = X.mkPopup(content, 40, 76)
+	A.pop = aePop
+	X.mkPopTool(aePop, "Run on me", 80, C.btn, function(b)
 		X.aeRun(A)
 		K.flash(b, "Ran!")
 	end)
-	X.mkTool(tb, "Copy Frames", 88, C.sel, function(b) X.copyAnim(id, false, b, "Copy Frames") end)
-	X.mkTool(tb, "Copy Everything", 110, C.sel, function(b) X.copyAnim(id, "all", b, "Copy Everything") end)
-	X.mkTool(tb, "FX Editor", 76, C.btn, function() X.edOpen(id) end)
-	X.mkTool(tb, "3D View", 70, C.sel, function() X.v3Open(id) end)
-	X.mkTool(tb, "Save", 54, C.green, function(b) X.edsSave(id, b) end)
-	X.mkTool(tb, "Rename", 66, C.btn, function() X.renameAnim(id) end)
+	X.mkPopTool(aePop, "Copy Frames", 88, C.sel, function(b) X.copyAnim(id, false, b, "Copy Frames") end)
+	X.mkPopTool(aePop, "Copy Everything", 110, C.sel, function(b) X.copyAnim(id, "all", b, "Copy Everything") end)
+	X.mkPopTool(aePop, "FX Editor", 76, C.btn, function() X.edOpen(id) end)
+	X.mkPopTool(aePop, "3D View", 70, C.sel, function() X.v3Open(id) end)
+	X.mkPopTool(aePop, "Rename", 66, C.btn, function() X.renameAnim(id) end)
 
 	local bar = Instance.new("Frame")
 	bar.Position = UDim2.new(0, 6, 0, 46)
@@ -39463,7 +39919,7 @@ saveSettings = function()
 	end
 	local ok, json = pcall(function()
 		return HttpService:JSONEncode({
-			version = 3, theme = Th.cur.name, filter = X.filter, compact = X.compact, deepHook = X.deep,
+			version = 3, themeV = 2, theme = Th.cur.name, filter = X.filter, compact = X.compact, deepHook = X.deep,
 			thorough = X.thorough, guessFX = X.guess, objOn = X.objOn, gui2d = X.gui2d, guardOn = X.guardOn, fxPre = X.pre,
 			quality = QUALITY, ownOnly = ownOnly, uniqueOnly = uniqueOnly, detailedMode = detailedMode,
 			tab = lastLogTab,
@@ -42776,7 +43232,7 @@ if HOST then
 	L.dlBtn.MouseButton1Click:Connect(function() L.doHeld(true) end)
 end
 
-local TABS = { "Pick", "Props", "Find", "Code", "Saved", "Tools", "Spy", "Set" }
+local TABS = { "Pick", "Props", "Find", "Code", "Saved", "Tools", "Set" }
 L.tabBar = new("Frame", { Size = UDim2.new(1, -8, 0, 24), Position = UDim2.new(0, 4, 0, 31), BackgroundTransparency = 1 }, panel)
 local tabBtns, pages = {}, {}
 local body = new("Frame", { Size = UDim2.new(1, -8, 1, -82), Position = UDim2.new(0, 4, 0, 58), BackgroundTransparency = 1 }, panel)
@@ -42795,7 +43251,7 @@ for i, name in ipairs(TABS) do
 		tabBtns[name] = b
 		do
 			local R0 = (getgenv or function() return _G end)().__RPP
-			local TI = { Pick = "obj", Props = "settings", Find = "search", Code = "console", Saved = "saved", Tools = "tool", Spy = "info", Set = "filters" }
+			local TI = { Pick = "obj", Props = "settings", Find = "search", Code = "console", Saved = "saved", Tools = "tool", Set = "filters" }
 			if HOST and R0 and R0.Main and R0.Main.Icon then R0.Main.Icon(b, TI[name], 13) end
 		end
 	pages[name] = new("Frame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Visible = false }, body)
@@ -48026,7 +48482,7 @@ end]==],
 			task.spawn(function() copyChar(ch, "My", "rbxlx") end)
 		end },
 	})
-	head("Tool rebuild: use Spy > Rec while using a tool, then copy it")
+	head("Tool rebuild: copy the tool, then use the copy")
 
 	head("Hotkeys: P pick, C copy code, F find copies")
 	table.insert(S.conns, UserInputService.InputBegan:Connect(function(input, gp)
@@ -48047,459 +48503,7 @@ end]==],
 end
 setupTools()
 
-local function setupSpy()
-	local pg = pages.Spy
-	local lp = Players.LocalPlayer
-	local spy = {
-		on = false, incoming = false, log = {}, excluded = {}, blocked = {}, white = {}, whiteOn = false, rate = {},
-		auto = false, filter = "", repeatN = 1, recording = false, rec = {}, recLast = 0, dirty = false, total = 0,
-		skipped = 0, view = "log", cur = nil, replaying = false, hookInfo = "hook not installed", inConns = {}, inHooked = {},
-	}
-	L.spy = spy
-
-	local function instExpr(i)
-		if i == game then return "game" end
-		if i == lp then return 'game:GetService("Players").LocalPlayer' end
-		if lp.Character and i == lp.Character then return 'game:GetService("Players").LocalPlayer.Character' end
-		local chain, cur = {}, i
-		while cur and cur ~= game do
-			table.insert(chain, 1, cur)
-			cur = cur.Parent
-		end
-		if cur ~= game or #chain == 0 then return "nil" end
-		local s = "game:GetService(" .. string.format("%q", chain[1].ClassName) .. ")"
-		for k = 2, #chain do s ..= ":FindFirstChild(" .. string.format("%q", chain[k].Name) .. ")" end
-		return s
-	end
-	L.instExpr = instExpr
-	local function instName(i)
-		local names, cur = {}, i
-		while cur and cur ~= game do
-			table.insert(names, 1, cur.Name)
-			cur = cur.Parent
-		end
-		return (cur == game and "game." or "nil.") .. table.concat(names, ".")
-	end
-	local function ser(v, depth, seen)
-		local t = typeof(v)
-		if t == "Instance" then return instExpr(v) end
-		if t == "table" then
-			if depth > 4 or seen[v] then return "{}" end
-			seen[v] = true
-			local parts = {}
-			local n = 0
-			for k, x in pairs(v) do
-				n += 1
-				if n > 40 then parts[#parts + 1] = "--[[ more ]]" break end
-				local ks
-				if type(k) == "number" then ks = "[" .. k .. "]" elseif type(k) == "string" then ks = "[" .. string.format("%q", k) .. "]" else ks = "[nil]" end
-				parts[#parts + 1] = ks .. " = " .. ser(x, depth + 1, seen)
-			end
-			seen[v] = nil
-			return "{ " .. table.concat(parts, ", ") .. " }"
-		end
-		if t == "function" or t == "thread" or t == "userdata" then return "nil --[[" .. t .. "]]" end
-		if t == "nil" then return "nil" end
-		return lit(v) or ("nil --[[" .. t .. "]]")
-	end
-	local function argList(args)
-		local out = {}
-		for i = 1, args.n do out[i] = ser(args[i], 0, {}) end
-		return table.concat(out, ", ")
-	end
-	local function shortArgs(args)
-		local out = {}
-		for i = 1, math.min(args.n, 4) do
-			local v = args[i]
-			local t = typeof(v)
-			local s
-			if t == "Instance" then s = v.Name elseif t == "table" then s = "{..}" elseif t == "string" then s = '"' .. (#v > 14 and v:sub(1, 14) .. ".." or v) .. '"' else s = tostring(v) end
-			out[i] = s
-		end
-		if args.n > 4 then out[#out + 1] = "+" .. (args.n - 4) end
-		return table.concat(out, ", ")
-	end
-	local function recCode(rec)
-		local lines = { "local remote = " .. instExpr(rec.remote) }
-		if rec.dir == "in" then
-			lines[#lines + 1] = "-- incoming: the server fired this at you with:"
-			lines[#lines + 1] = "-- " .. argList(rec.args):gsub("\n", " ")
-			lines[#lines + 1] = "firesignal(remote.OnClientEvent, " .. argList(rec.args) .. ")"
-		elseif rec.method:lower() == "invokeserver" then
-			lines[#lines + 1] = "local result = remote:InvokeServer(" .. argList(rec.args) .. ")"
-		else
-			lines[#lines + 1] = "remote:FireServer(" .. argList(rec.args) .. ")"
-		end
-		return table.concat(lines, "\n")
-	end
-
-	local canNC = type(getnamecallmethod) == "function" and (type(hookmetamethod) == "function" or (type(getrawmetatable) == "function" and type(setreadonly) == "function"))
-	local METH = { FireServer = true, InvokeServer = true, fireServer = true, invokeServer = true }
-	local function ensureHook()
-		if genv.UCSpyHooked then
-			spy.hookInfo = "active (installed earlier this session)"
-			return true
-		end
-		if not canNC and type(hookfunction) ~= "function" then
-			spy.hookInfo = "this executor has no hookmetamethod or hookfunction"
-			return false
-		end
-		local wrap = type(newcclosure) == "function" and newcclosure or function(f) return f end
-		local setm = type(setnamecallmethod) == "function" and setnamecallmethod or nil
-		local function run(self, method, args)
-			if genv.UCSpyBusy or not genv.UCSpyCB then return nil end
-			genv.UCSpyBusy = true
-			local ok, verdict, rec = pcall(genv.UCSpyCB, self, method, args)
-			genv.UCSpyBusy = false
-			if ok then return verdict, rec end
-		end
-		local ncOk = false
-		if canNC then
-			ncOk = pcall(function()
-				local old
-				local hook = wrap(function(self, ...)
-					local method = getnamecallmethod()
-					if METH[method] then
-						local verdict, rec = run(self, method, table.pack(...))
-						if setm then setm(method) end
-						if verdict == "BLOCK" then return nil end
-						if rec and method:lower() == "invokeserver" then
-							local ret = table.pack(old(self, ...))
-							rec.ret = ret
-							spy.dirty = true
-							return table.unpack(ret, 1, ret.n)
-						end
-					end
-					return old(self, ...)
-				end)
-				if type(hookmetamethod) == "function" then
-					old = hookmetamethod(game, "__namecall", hook)
-				else
-					local gm = getrawmetatable(game)
-					old = gm.__namecall
-					setreadonly(gm, false)
-					gm.__namecall = hook
-					setreadonly(gm, true)
-				end
-			end)
-		end
-		local fnOk = false
-		if not ncOk and type(hookfunction) == "function" then
-			fnOk = pcall(function()
-				local function hookFn(inst, name)
-					local old
-					old = hookfunction(inst[name], wrap(function(self, ...)
-						local verdict, rec = run(self, name, table.pack(...))
-						if verdict == "BLOCK" then return nil end
-						if rec and name == "InvokeServer" then
-							local ret = table.pack(old(self, ...))
-							rec.ret = ret
-							spy.dirty = true
-							return table.unpack(ret, 1, ret.n)
-						end
-						return old(self, ...)
-					end))
-				end
-				hookFn(Instance.new("RemoteEvent"), "FireServer")
-				if genv.IXHookInvoke == true then hookFn(Instance.new("RemoteFunction"), "InvokeServer") end
-				pcall(hookFn, Instance.new("UnreliableRemoteEvent"), "FireServer")
-			end)
-		end
-		spy.hookInfo = "namecall " .. (ncOk and "ok" or (canNC and "failed" or "unsupported")) .. ", function hooks " .. (fnOk and "ok" or (ncOk and "off (not needed, harder to detect)" or "failed or unsupported"))
-		if ncOk or fnOk then genv.UCSpyHooked = true end
-		return ncOk or fnOk
-	end
-
-	local function addRec(rec)
-		spy.log[#spy.log + 1] = rec
-		if #spy.log > 500 then table.remove(spy.log, 1) end
-		spy.total += 1
-		spy.dirty = true
-		if spy.recording and rec.dir == "out" and #spy.rec < 100 then
-			local now = os.clock()
-			spy.rec[#spy.rec + 1] = { rec = rec, delay = math.min(1, now - spy.recLast) }
-			spy.recLast = now
-		end
-	end
-	genv.UCSpyCB = function(remote, method, args)
-		if not spy.on or spy.replaying then return nil end
-		local ok, cls = pcall(function() return remote.ClassName end)
-		if not ok or not (cls == "RemoteEvent" or cls == "RemoteFunction" or cls == "UnreliableRemoteEvent") then return nil end
-		local name = remote.Name
-		local now = os.clock()
-		local verdict = spy.blocked[name] and "BLOCK" or nil
-		local r = spy.rate[name]
-		if not r or now - r.t > 1 then
-			r = { t = now, n = 0 }
-			spy.rate[name] = r
-		end
-		r.n += 1
-		if spy.auto and r.n > 20 and not spy.excluded[name] and not verdict then
-			spy.excluded[name] = true
-			spy.note = "Auto-excluded " .. name .. " (spam)"
-		end
-		if spy.excluded[name] then
-			spy.skipped += 1
-			return verdict
-		end
-		if spy.whiteOn and not spy.white[name] then return verdict end
-		local rec = { remote = remote, name = name, method = method, args = args, t = now, blocked = verdict ~= nil, dir = "out" }
-		if spy.scripts and type(getcallingscript) == "function" then
-			local okS, scr = pcall(getcallingscript)
-			if okS and typeof(scr) == "Instance" then rec.script = scr end
-		end
-		addRec(rec)
-		return verdict, (not verdict) and rec or nil
-	end
-	table.insert(S.conns, { Disconnect = function() genv.UCSpyCB = nil end })
-
-	local function hookIncoming(remote)
-		if spy.inHooked[remote] then return end
-		local ok, cls = pcall(function() return remote.ClassName end)
-		if not ok or not (cls == "RemoteEvent" or cls == "UnreliableRemoteEvent") then return end
-		spy.inHooked[remote] = true
-		local okC, conn = pcall(function()
-			return remote.OnClientEvent:Connect(function(...)
-				if not spy.on or spy.replaying or spy.excluded[remote.Name] then return end
-				if spy.whiteOn and not spy.white[remote.Name] then return end
-				addRec({ remote = remote, name = remote.Name, method = "OnClientEvent", args = table.pack(...), t = os.clock(), dir = "in" })
-			end)
-		end)
-		if okC and conn then table.insert(spy.inConns, conn) end
-	end
-	local function setIncoming(on)
-		spy.incoming = on
-		for _, c in ipairs(spy.inConns) do pcall(function() c:Disconnect() end) end
-		spy.inConns, spy.inHooked = {}, {}
-		if spy.inAdded then
-			spy.inAdded:Disconnect()
-			spy.inAdded = nil
-		end
-		if on then
-			for _, d in ipairs(game:GetDescendants()) do hookIncoming(d) end
-			spy.inAdded = game.DescendantAdded:Connect(hookIncoming)
-			table.insert(S.conns, spy.inAdded)
-		end
-	end
-
-	local top, filt
-	top = makeRow(pg, UDim2.new(0, 0, 0, 0), UDim2.new(1, 0, 0, 26), {
-		{ key = "on", text = "Spy: off", w = 1.1, fn = function(b)
-			if not spy.on and not ensureHook() then return setStatus("Spy: " .. spy.hookInfo) end
-			spy.on = not spy.on
-			b.Text = spy.on and "Spy: on" or "Spy: off"
-			paint(b, spy.on and "GREEN" or "BTN")
-			spy.dirty = true
-			setStatus("Spy " .. (spy.on and "on. " or "off. ") .. spy.hookInfo)
-		end },
-		{ key = "inc", text = "In: off", w = 0.8, fn = function(b)
-			setIncoming(not spy.incoming)
-			b.Text = spy.incoming and "In: on" or "In: off"
-			paint(b, spy.incoming and "SEL" or "BTN")
-		end },
-		{ key = "auto", text = "Auto: off", w = 0.9, fn = function(b)
-			spy.auto = not spy.auto
-			b.Text = spy.auto and "Auto: on" or "Auto: off"
-			paint(b, spy.auto and "SEL" or "BTN")
-			setStatus(spy.auto and "Auto-exclude: remotes firing over 20 times a second are hidden." or "Auto-exclude off.")
-		end },
-		{ key = "clr", text = "Clear", w = 0.8, color = "DANGER", fn = function()
-			spy.log = {}
-			spy.total, spy.skipped = 0, 0
-			spy.dirty = true
-		end },
-	})
-	filt = makeRow(pg, UDim2.new(0, 0, 0, 29), UDim2.new(1, 0, 0, 24), {
-		{ key = "q", box = "Filter by name or args..", w = 2.2 },
-		{ key = "rec", text = "Rec: off", w = 0.9, fn = function(b)
-			spy.recording = not spy.recording
-			if spy.recording then
-				spy.rec = {}
-				spy.recLast = os.clock()
-			end
-			b.Text = spy.recording and "Rec: on" or ("Rec: " .. #spy.rec)
-			paint(b, spy.recording and "DANGER" or "BTN")
-			setStatus(spy.recording and "Recording remote calls. Use the tool, then press Rec again." or ("Recorded " .. #spy.rec .. " calls. They are added when you copy a tool."))
-		end },
-		{ key = "lists", text = "Lists", w = 0.8, fn = function() spy.view = "lists" spy.dirty = true end },
-	})
-	local info = label(pg, "", 12, "SUB", { Position = UDim2.new(0, 2, 0, 55), Size = UDim2.new(1, -4, 0, 16), TextTruncate = Enum.TextTruncate.AtEnd })
-	local list = new("ScrollingFrame", {
-		Position = UDim2.new(0, 0, 0, 74), Size = UDim2.new(1, 0, 1, -74), BorderSizePixel = 0, ScrollBarThickness = 6,
-		CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
-	}, pg)
-	bind(list, "BackgroundColor3", "CODE")
-	new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, list)
-
-	local det = new("Frame", { Position = UDim2.new(0, 0, 0, 29), Size = UDim2.new(1, 0, 1, -29), BackgroundTransparency = 1, Visible = false, ZIndex = 2 }, pg)
-	local d1, d2
-	local detBox
-	local function showDetail(rec)
-		spy.cur = rec
-		spy.view = "detail"
-		local head = string.format("%s  %s  (%s)\nremote: %s\nargs: %d\n", rec.name, rec.method, rec.dir == "in" and "incoming" or "outgoing", instName(rec.remote), rec.args.n)
-		if rec.script then head ..= "from script: " .. instName(rec.script) .. "\n" end
-		if rec.ret then head ..= "returned: " .. argList(rec.ret) .. "\n" end
-		detBox.Text = head .. "\n" .. recCode(rec)
-		spy.dirty = true
-	end
-	d1 = makeRow(det, UDim2.new(0, 0, 0, 0), UDim2.new(1, 0, 0, 26), {
-		{ text = "Back", w = 0.8, fn = function() spy.view = "log" spy.dirty = true end },
-		{ text = "Copy code", color = "SEL", w = 1.2, fn = function()
-			if spy.cur then copyText(detBox.Text:match("\n\n(.*)$") or detBox.Text, "Copied the call as code.") end
-		end },
-		{ text = "Replay", color = "GREEN", w = 1, fn = function()
-			local rec = spy.cur
-			if not rec or rec.dir == "in" then return setStatus("Only outgoing calls can be replayed.") end
-			local n = spy.repeatN
-			task.spawn(function()
-				spy.replaying = true
-				for _ = 1, n do
-					pcall(function() rec.remote[rec.method](rec.remote, table.unpack(rec.args, 1, rec.args.n)) end)
-					if n > 1 then task.wait() end
-				end
-				spy.replaying = false
-			end)
-			setStatus("Replayed " .. rec.name .. " x" .. n)
-		end },
-		{ key = "rep", text = "x1", w = 0.6, fn = function(b)
-			local opts = { 1, 5, 20, 100 }
-			local idx = table.find(opts, spy.repeatN) or 1
-			spy.repeatN = opts[idx % #opts + 1]
-			b.Text = "x" .. spy.repeatN
-		end },
-	})
-	d2 = makeRow(det, UDim2.new(0, 0, 0, 29), UDim2.new(1, 0, 0, 26), {
-		{ text = "Block", color = "DANGER", w = 1, fn = function()
-			local rec = spy.cur
-			if not rec then return end
-			spy.blocked[rec.name] = not spy.blocked[rec.name] or nil
-			setStatus(spy.blocked[rec.name] and ("Blocking " .. rec.name .. ". Calls will not reach the server.") or ("Unblocked " .. rec.name))
-		end },
-		{ text = "Exclude", w = 1, fn = function()
-			local rec = spy.cur
-			if not rec then return end
-			spy.excluded[rec.name] = true
-			spy.view = "log"
-			spy.dirty = true
-			setStatus("Hiding " .. rec.name .. " from the log.")
-		end },
-		{ text = "Only this", w = 1, fn = function()
-			local rec = spy.cur
-			if not rec then return end
-			spy.white = { [rec.name] = true }
-			spy.whiteOn = true
-			spy.view = "log"
-			spy.dirty = true
-			setStatus("Only logging " .. rec.name .. ". Lists > Show all to undo.")
-		end },
-	})
-	local detScroll = new("ScrollingFrame", {
-		Position = UDim2.new(0, 0, 0, 58), Size = UDim2.new(1, 0, 1, -58), BorderSizePixel = 0, ScrollBarThickness = 6,
-		CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
-	}, det)
-	bind(detScroll, "BackgroundColor3", "CODE")
-	detBox = new("TextBox", {
-		Size = UDim2.new(1, -8, 0, 24), Position = UDim2.new(0, 4, 0, 2), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
-		BorderSizePixel = 0, ClearTextOnFocus = false, MultiLine = true, TextWrapped = true, TextEditable = false, TextSize = 13,
-		Font = Enum.Font.Code, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, Text = "",
-	}, detScroll)
-	bind(detBox, "TextColor3", "TEXT")
-
-	local function row(i, text, onClick)
-		local r = new("TextButton", {
-			Size = UDim2.new(1, -6, 0, 22), BorderSizePixel = 0, AutoButtonColor = false, TextSize = 13, Font = T.FONT,
-			BackgroundColor3 = (i % 2 == 0) and T.ROW1 or T.ROW2, TextColor3 = T.TEXT, TextXAlignment = Enum.TextXAlignment.Left,
-			TextTruncate = Enum.TextTruncate.AtEnd, RichText = true, LayoutOrder = i, Text = text,
-		}, list)
-		new("UIPadding", { PaddingLeft = UDim.new(0, 6) }, r)
-		r.MouseButton1Click:Connect(onClick)
-	end
-	local function render()
-		spy.dirty = false
-		for _, c in ipairs(list:GetChildren()) do
-			if c:IsA("GuiButton") then c:Destroy() end
-		end
-		det.Visible = spy.view == "detail"
-		list.Visible = spy.view ~= "detail"
-		top.on.Parent.Visible = spy.view ~= "detail"
-		filt.q.Parent.Visible = spy.view ~= "detail"
-		info.Visible = spy.view ~= "detail"
-		info.Text = string.format("%s | logged %d, hidden %d", spy.hookInfo, spy.total, spy.skipped)
-		if spy.note then
-			setStatus(spy.note)
-			spy.note = nil
-		end
-		if spy.view == "lists" then
-			local i = 0
-			local function sect(title, set, onTap)
-				i += 1
-				row(i, '<b>' .. title .. '</b>  <font color="#b9b9b9">tap a name to remove</font>', function() end)
-				for name in pairs(set) do
-					i += 1
-					row(i, esc(name), function() onTap(name) spy.dirty = true end)
-				end
-			end
-			sect("Hidden from log", spy.excluded, function(n) spy.excluded[n] = nil end)
-			sect("Blocked", spy.blocked, function(n) spy.blocked[n] = nil end)
-			if spy.whiteOn then
-				i += 1
-				row(i, "<b>Only logging a chosen remote - tap to show all</b>", function() spy.whiteOn = false spy.white = {} spy.dirty = true end)
-			end
-			i += 1
-			row(i, "<b>Back to the log</b>", function() spy.view = "log" spy.dirty = true end)
-			return
-		end
-		if spy.view ~= "log" then return end
-		local q = filt.q.Text:lower()
-		local shown = 0
-		for idx = #spy.log, 1, -1 do
-			local rec = spy.log[idx]
-			local text = string.format("%s%s  <font color=\"#b9b9b9\">%s %s%s</font>", rec.dir == "in" and "< " or "> ", esc(rec.name), esc(rec.method), esc(shortArgs(rec.args)), rec.blocked and "  [blocked]" or "")
-			if q == "" or (rec.name:lower():find(q, 1, true) or shortArgs(rec.args):lower():find(q, 1, true)) then
-				shown += 1
-				if shown > 120 then break end
-				row(shown, text, function() showDetail(rec) end)
-			end
-		end
-	end
-	filt.q:GetPropertyChangedSignal("Text"):Connect(function() spy.dirty = true end)
-	local acc = 0
-	table.insert(S.conns, game:GetService("RunService").Heartbeat:Connect(function(dt)
-		acc += dt
-		if acc < 0.3 then return end
-		acc = 0
-		if spy.dirty and S.tab == "Spy" then
-			local ok, err = pcall(render)
-			if not ok then spy.dirty = false setStatus("Spy view error: " .. tostring(err)) end
-		end
-	end))
-	spy.dirty = true
-
-	function L.bindSnippet()
-		if #spy.rec == 0 then return nil end
-		local out = { "", "-- recorded remote calls, fired when the tool is used (needs the same remotes to exist)" }
-		out[#out + 1] = "local calls = {"
-		for _, e in ipairs(spy.rec) do
-			local rec = e.rec
-			out[#out + 1] = string.format("\t{ r = function() return %s end, m = %q, d = %s, a = table.pack(%s) },", instExpr(rec.remote), rec.method, tostring(math.floor(e.delay * 100) / 100), argList(rec.args))
-		end
-		out[#out + 1] = "}"
-		out[#out + 1] = "local busy = false"
-		out[#out + 1] = "n[1].Activated:Connect(function()"
-		out[#out + 1] = "\tif busy then return end"
-		out[#out + 1] = "\tbusy = true"
-		out[#out + 1] = "\tfor _, c in ipairs(calls) do"
-		out[#out + 1] = "\t\tif c.d > 0 then task.wait(c.d) end"
-		out[#out + 1] = "\t\tlocal ok, r = pcall(c.r)"
-		out[#out + 1] = "\t\tif ok and r then pcall(function() r[c.m](r, table.unpack(c.a, 1, c.a.n)) end) end"
-		out[#out + 1] = "\tend"
-		out[#out + 1] = "\tbusy = false"
-		out[#out + 1] = "end)"
-		return table.concat(out, "\n")
-	end
-end
-setupSpy()
+-- (the Remote Spy was removed)
 
 local P3 = {
 	{ "Instance", { "Name" } },
