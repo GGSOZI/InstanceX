@@ -7187,8 +7187,8 @@ local count = 0
 			local cam = workspace.CurrentCamera
 			local vp = (cam and cam.ViewportSize.X > 50 and cam.ViewportSize) or (sidesGui and sidesGui.AbsoluteSize) or Vector2.new(800, 600)
 			local w, h = main.AbsoluteSize.X, main.AbsoluteSize.Y
-			x = math.clamp(x, 0, math.max(vp.X - w, 0))
-			y = math.clamp(y, -ins, math.max(vp.Y - ins - h, -ins))
+			x = math.clamp(x, 48 - w, vp.X - 48)
+			y = math.clamp(y, -ins, math.max(vp.Y - ins - 30, -ins))
 			return x, y
 		end
 
@@ -18384,10 +18384,9 @@ Main = (function()
 						local cam = workspace.CurrentCamera
 						local vp = (cam and cam.ViewportSize) or Vector2.new(800, 600)
 						local sz = frame.AbsoluteSize
-						local wx = math.clamp(startAbs.X + d.X, 0, math.max(vp.X - sz.X, 0))
-						local wy = startAbs.Y + d.Y
-						if wy < 40 then wy = 0 end
-						wy = math.clamp(wy, 0, math.max(vp.Y - sz.Y, 0))
+						local wy0 = startAbs.Y + d.Y
+						if wy0 < 40 then wy0 = 0 end
+						local wx, wy = X.freeClamp(vp, startAbs.X + d.X, wy0, sz)
 						frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + (wx - startAbs.X), startPos.Y.Scale, startPos.Y.Offset + (wy - startAbs.Y))
 					end
 				end)
@@ -19609,7 +19608,7 @@ if loaded then
 	if X.GUI_FACTOR[loaded.guiSize] then X.guiSize = loaded.guiSize end
 	if type(loaded.logCutscenes) == "boolean" then X.cutscenes = loaded.logCutscenes end
 	if type(loaded.logMovement) == "boolean" then X.logMove = loaded.logMovement end
-	X.comboLoad = { on = loaded.autoCombineV2, gap = loaded.comboGap }
+	X.comboLoad = { on = loaded.autoCombineV3, gap = loaded.comboGap }
 	applyMap(X.blockV, loaded.blockedVFX, vfxLabel)
 	applyMap(X.blockS, loaded.blockedSFX, sfxLabel)
 	if (tonumber(loaded.version) or 1) >= 2 then
@@ -22444,6 +22443,14 @@ local function isMove(input)
 	return input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch
 end
 
+-- windows may hang outside the screen on every side except the top; 48px always stay on screen so they can be grabbed back
+function X.freeClamp(vp, x, y, sz)
+	local keep = 48
+	x = math.clamp(x, keep - sz.X, vp.X - keep)
+	y = math.clamp(y, 0, math.max(vp.Y - 30, 0))
+	return x, y
+end
+
 local function makeDraggable(target, handle, onClick, conns)
 	local dragging, startMouse, startPos, startAbs, moved = false, nil, nil, Vector2.zero, false
 	handle.InputBegan:Connect(function(input)
@@ -22466,10 +22473,9 @@ local function makeDraggable(target, handle, onClick, conns)
 			-- so near the top it snaps flush) but no part of it goes outside the screen
 			local vp = gui.AbsoluteSize
 			local sz = target.AbsoluteSize
-			local wx = math.clamp(startAbs.X + d.X, 0, math.max(vp.X - sz.X, 0))
-			local wy = startAbs.Y + d.Y
-			if wy < 40 then wy = 0 end
-			wy = math.clamp(wy, 0, math.max(vp.Y - sz.Y, 0))
+			local wy0 = startAbs.Y + d.Y
+			if wy0 < 40 then wy0 = 0 end
+			local wx, wy = X.freeClamp(vp, startAbs.X + d.X, wy0, sz)
 			target.Position = UDim2.new(
 				startPos.X.Scale, startPos.X.Offset + (wx - startAbs.X),
 				startPos.Y.Scale, startPos.Y.Offset + (wy - startAbs.Y)
@@ -22620,25 +22626,56 @@ local function createWindow(opts)
 		dot.Parent = grip
 	end
 
-	local resizing, rStart, rSize = false, nil, nil
-	grip.InputBegan:Connect(function(input)
-		if K.isPress(input) then
-			resizing, rStart, rSize = true, input.Position, frame.AbsoluteSize / X.guiScale()
+	-- resize by holding any border or corner (the corner grip too); the window can grow past the screen edge
+	local edgeDrag = nil
+	local function hookEdge(h, mx, my)
+		h.InputBegan:Connect(function(input)
+			if not K.isPress(input) then return end
+			local ms = opts.minSize or Vector2.new(200, 120)
+			edgeDrag = {
+				mx = mx, my = my, sPos = input.Position, sc = X.guiScale(), ms = ms,
+				sW = frame.Size.X.Offset, sH = frame.Size.Y.Offset, pos = frame.Position, input = input,
+			}
 			input.Changed:Connect(function()
-				if input.UserInputState == Enum.UserInputState.End then resizing = false end
+				if input.UserInputState == Enum.UserInputState.End and edgeDrag and edgeDrag.input == input then edgeDrag = nil end
 			end)
-		end
-	end)
+		end)
+	end
+	local EDGE = 8
+	local edges = {
+		{ UDim2.new(0, 12, 0, 0), UDim2.new(1, -24, 0, 5), 0, -1 },
+		{ UDim2.new(0, 12, 1, -EDGE), UDim2.new(1, -24, 0, EDGE), 0, 1 },
+		{ UDim2.new(0, 0, 0, 12), UDim2.new(0, EDGE, 1, -24), -1, 0 },
+		{ UDim2.new(1, -EDGE, 0, 12), UDim2.new(0, EDGE, 1, -24), 1, 0 },
+		{ UDim2.new(0, 0, 0, 0), UDim2.new(0, 12, 0, 5), -1, -1 },
+		{ UDim2.new(1, -12, 0, 0), UDim2.new(0, 12, 0, 5), 1, -1 },
+		{ UDim2.new(0, 0, 1, -12), UDim2.new(0, 12, 0, 12), -1, 1 },
+	}
+	for _, e in ipairs(edges) do
+		local h = Instance.new("Frame")
+		h.Name = "ResizeEdge"
+		h.Position, h.Size = e[1], e[2]
+		h.BackgroundTransparency = 1
+		h.BorderSizePixel = 0
+		h.Active = true
+		h.ZIndex = 25
+		h:SetAttribute("NoCorner", true)
+		h.Parent = frame
+		hookEdge(h, e[3], e[4])
+	end
+	hookEdge(grip, 1, 1)
 	table.insert(conns, UserInputService.InputChanged:Connect(function(input)
-		if resizing and isMove(input) then
-			local d = (input.Position - rStart) / X.guiScale()
-			local sc2 = X.guiScale()
-			local vp2, ap2 = gui.AbsoluteSize, frame.AbsolutePosition
-			local capX = math.max((vp2.X - ap2.X) / sc2, opts.minSize.X)
-			local capY = math.max((vp2.Y - ap2.Y) / sc2, opts.minSize.Y)
-			frame.Size = UDim2.fromOffset(
-				math.min(math.max(opts.minSize.X, rSize.X + d.X), capX),
-				math.min(math.max(opts.minSize.Y, rSize.Y + d.Y), capY)
+		local e = edgeDrag
+		if not e or not isMove(input) then return end
+		local d = (input.Position - e.sPos) / e.sc
+		local nw = math.max(e.ms.X, e.sW + e.mx * d.X)
+		local nh = math.max(e.ms.Y, e.sH + e.my * d.Y)
+		nw, nh = math.min(nw, 6000), math.min(nh, 6000)
+		frame.Size = UDim2.fromOffset(nw, nh)
+		if e.mx < 0 or e.my < 0 then
+			frame.Position = UDim2.new(
+				e.pos.X.Scale, e.pos.X.Offset + (e.mx < 0 and (e.sW - nw) * e.sc or 0),
+				e.pos.Y.Scale, e.pos.Y.Offset + (e.my < 0 and (e.sH - nh) * e.sc or 0)
 			)
 		end
 	end))
@@ -22722,8 +22759,7 @@ local function createWindow(opts)
 			local vp = gui.AbsoluteSize
 			local p, sz = frame.AbsolutePosition, frame.AbsoluteSize
 			if vp.X < 50 or vp.Y < 50 or sz.X < 1 or sz.Y < 1 then return end
-			local nx = math.clamp(p.X, 0, math.max(vp.X - sz.X, 0))
-			local ny = math.clamp(p.Y, 0, math.max(vp.Y - sz.Y, 0))
+			local nx, ny = X.freeClamp(vp, p.X, p.Y, sz)
 			if math.abs(nx - p.X) > 0.5 or math.abs(ny - p.Y) > 0.5 then
 				keeping = true
 				local pos = frame.Position
@@ -22766,8 +22802,7 @@ function X.setGuiSize(name)
 				local pos = o.Position
 				if pos.X.Scale == 0 and pos.Y.Scale == 0 then
 					local sw, sh = o.Size.X.Offset * sc, o.Size.Y.Offset * sc
-					local nx = math.clamp(pos.X.Offset, 0, math.max(vp.X - sw, 0))
-					local ny = math.clamp(pos.Y.Offset, 0, math.max(vp.Y - sh, 0))
+					local nx, ny = X.freeClamp(vp, pos.X.Offset, pos.Y.Offset, Vector2.new(sw, sh))
 					if nx ~= pos.X.Offset or ny ~= pos.Y.Offset then o.Position = UDim2.fromOffset(nx, ny) end
 				end
 			end
@@ -23443,7 +23478,7 @@ do
 end
 
 local TAB_DEFS = {
-	{ "Anim", "Animations" }, { "Movement", "Movement" }, { "VFX", "VFX" }, { "SFX", "SFX" }, { "OBJ", "OBJ" }, { "Model", "Model" }, { "Search", "Search" }, { "Explorer", "Explorer" }, { "Saved", "Saved" }, { "NPC", "NPC Hit" }, { "Design", "Design Script" },
+	{ "Anim", "Animations" }, { "Movement", "Movement" }, { "VFX", "VFX" }, { "SFX", "SFX" }, { "OBJ", "OBJ" }, { "Model", "Model" }, { "Search", "Search" }, { "Explorer", "Explorer" }, { "Saved", "Saved" }, { "Combos", "Combos" }, { "NPC", "NPC Hit" }, { "Design", "Design Script" },
 	{ "Filters", "Filters" }, { "Settings", "Settings" }, { "Console", "Console" },
 }
 local tabButtons, tabNames = {}, {}
@@ -23880,6 +23915,24 @@ do
 end
 
 do
+	local page = newPage("Combos")
+	X.cmbPage = page
+	local info = Instance.new("TextLabel")
+	info.Position = UDim2.new(0, 4, 0, 34)
+	info.Size = UDim2.new(1, -8, 0, 20)
+	info.BackgroundTransparency = 1
+	info.TextColor3 = C.sub
+	info.Font = Th.font
+	info.TextSize = 13
+	info.TextXAlignment = Enum.TextXAlignment.Left
+	info.TextTruncate = Enum.TextTruncate.AtEnd
+	info.Text = ""
+	info.Parent = page
+	X.cmbInfo = info
+	lists.Combos = newList(page, UDim2.new(0, 0, 0, 58), UDim2.new(1, 0, 1, -58))
+end
+
+do
 	local page = newPage("Console")
 	outBox = Instance.new("TextBox")
 	outBox.Size = UDim2.new(1, 0, 1, 0)
@@ -23909,6 +23962,7 @@ local function setTab(name)
 		if hl then hl.Visible = n == name end
 	end
 	if name == "Saved" and X.svReady and X.svRender then pcall(X.svRender) end
+	if name == "Combos" and X.cmbRender then pcall(X.cmbRender) end
 	if name == "NPC" and X.npc and X.npc.render then pcall(X.npc.render) end
 end
 for name, b in pairs(tabButtons) do
@@ -24702,7 +24756,7 @@ do
 		function() return X.cutscenes end, function(v) X.cutscenes = v end)
 	toggleRow("Log movement", "ON (default): records how you moved (dash, rise...) while a move plays, so it can be replayed. OFF: no movement is logged and the \"Logged movement\" lines stop. Moves you already logged are kept.",
 		function() return X.logMove end, function(v) X.logMove = v end)
-	toggleRow("Auto-combine animations", "ON: when one of your animations starts right after another one ends (a move split into parts), they are joined into one animation and saved in Saved > Saved edits. Excluded animations are ignored. The gap and a manual Combine recent button are at the left of the folder row in the Saved tab.",
+	toggleRow("Auto-combine animations", "ON: when one of your animations starts right after another one ends (a move split into parts), they are joined into one animation (cut-off parts are trimmed) and listed in the Combos tab, not saved. Excluded animations are ignored. The gap, Combine recent and Save are in the Combos tab.",
 		function() return X.combo ~= nil and X.combo.on end, function(v) if X.combo then X.combo.on = v end end)
 	toggleRow("Pause logging", "ON: nothing new is added to the lists (same as the Pause button).",
 		function() return paused end, function(v) paused = v end)
@@ -25450,12 +25504,13 @@ function X.animBuild(P)
 	info.TextXAlignment = Enum.TextXAlignment.Left
 	info.TextYAlignment = Enum.TextYAlignment.Top
 	info.Text = "Options\nTap an animation in the list to pick it."
+	info.Visible = false -- no details, only the options
 	info.Parent = right
 	U.info = info
 
 	local gridHost = Instance.new("ScrollingFrame")
-	gridHost.Position = UDim2.new(0, 6, 0, 76)
-	gridHost.Size = UDim2.new(1, -12, 1, -82)
+	gridHost.Position = UDim2.new(0, 6, 0, 6)
+	gridHost.Size = UDim2.new(1, -12, 1, -12)
 	gridHost.BackgroundTransparency = 1
 	gridHost.BorderSizePixel = 0
 	gridHost.ScrollBarThickness = 4
@@ -25532,6 +25587,10 @@ function X.animSelect(id, actions, meta, title)
 	U.id, U.actions, U.meta, U.title = id, actions, meta, title
 	meta = meta or {}
 	local ns, nv, no, nm, nt = X.animCounts(id)
+	-- no details here: only the options are shown
+	U.info.Visible = false
+	U.grid.Position = UDim2.new(0, 6, 0, 6)
+	U.grid.Size = UDim2.new(1, -12, 1, -12)
 	U.info.Text = string.format("<b>%s</b>   %.2fs\n%s | %s | by %s\n%d sfx | %d vfx | %d obj | %d model | %d total",
 		K.esc(tostring(meta.name or title or id)), tonumber(meta.len) or 0, K.esc(tostring(meta.loc or "?")), K.esc(tostring(meta.rig or "?")),
 		K.esc(tostring(meta.who or "?")), ns, nv, no, nm, nt)
@@ -35070,7 +35129,7 @@ end
 
 -- ---------- auto-combine: animations that are the continuation of another one ----------
 do
-	local CB = { on = false, gap = 1, chain = nil, made = {}, count = 0, recent = {}, seen = setmetatable({}, { __mode = "k" }) }
+	local CB = { on = true, gap = 1, chain = nil, made = {}, count = 0, recent = {}, seen = setmetatable({}, { __mode = "k" }) }
 	X.combo = CB
 	if X.comboLoad then
 		if type(X.comboLoad.on) == "boolean" then CB.on = X.comboLoad.on end
@@ -35164,7 +35223,7 @@ do
 		return out2
 	end
 
-	function CB.build(ids)
+	function CB.build(ids, cuts)
 		local first = details[ids[1]]
 		local rig = first.rig
 		local order, meta = {}, {}
@@ -35185,24 +35244,48 @@ do
 		local root, cum, anyRoot = {}, CFrame.new(), false
 		local fxAll = {}
 		local partOf, partLen, keyOf = {}, {}, {}
+		local anyCut = false
 		for pi, id in ipairs(ids) do
 			local d = details[id]
 			local times = d.joints[1].frames
-			partLen[pi] = times[#times][1]
+			local full = times[#times][1]
+			-- a part that the game cut off keeps only what really played (frames, movement, sfx, vfx)
+			local cut = cuts and tonumber(cuts[pi]) or nil
+			local keep, synth = #times, nil
+			if cut and cut > 0.05 and cut < full - 0.03 then
+				keep = 0
+				for i = 1, #times do
+					if times[i][1] <= cut then keep = i else break end
+				end
+				if keep < 1 then keep = 1 end
+				if keep < #times and times[keep][1] < cut - 0.001 then
+					synth = { i = keep, f = (cut - times[keep][1]) / math.max(times[keep + 1][1] - times[keep][1], 1e-6) }
+				end
+				anyCut = true
+			else
+				cut = nil
+			end
+			local endLen = cut and (synth and cut or times[keep][1]) or full
+			partLen[pi] = endLen
 			local byName = {}
 			for _, j in ipairs(d.joints) do byName[j.name] = j end
 			for _, n in ipairs(order) do
 				local j, dst = byName[n], merged[n]
-				for i = 1, #times do
+				for i = 1, keep do
 					dst[#dst + 1] = { times[i][1] + off, j and j.frames[i] and j.frames[i][2] or CFrame.new() }
 				end
+				if synth then
+					local fa = j and j.frames[synth.i] and j.frames[synth.i][2]
+					local fb = j and j.frames[synth.i + 1] and j.frames[synth.i + 1][2]
+					dst[#dst + 1] = { endLen + off, (fa and fb) and fa:Lerp(fb, synth.f) or (fa or CFrame.new()) }
+				end
 			end
-			lastT = times[#times][1] + off
+			lastT = endLen + off
 			local rr = X.rootRec[X.rootKey(id)]
-			local rs = rr and rr.samples and clampRoot(rr.samples, times[#times][1]) or nil
+			local rs = rr and rr.samples and clampRoot(rr.samples, endLen) or nil
 			if rs and #rs >= 2 then
 				anyRoot = true
-				for _, s in ipairs(rs) do root[#root + 1] = { s[1] + off, cum * s[2] } end
+				for _, s2 in ipairs(rs) do root[#root + 1] = { s2[1] + off, cum * s2[2] } end
 				cum = cum * rs[#rs][2]
 			else
 				root[#root + 1] = { off, cum }
@@ -35210,11 +35293,13 @@ do
 			local fx = fxWindows.liveFor(id)
 			if fx then
 				for _, e in ipairs(fx) do
-					local c = table.clone(e)
-					c.t = (e.t or 0) + off
-					partOf[c] = pi
-					keyOf[c] = tostring(id) .. "#" .. CB.fxKey(e)
-					fxAll[#fxAll + 1] = c
+					if not cut or (e.t or 0) <= endLen + 0.02 then
+						local c = table.clone(e)
+						c.t = (e.t or 0) + off
+						partOf[c] = pi
+						keyOf[c] = tostring(id) .. "#" .. CB.fxKey(e)
+						fxAll[#fxAll + 1] = c
+					end
 				end
 			end
 			off = lastT + 0.001
@@ -35255,6 +35340,12 @@ do
 		local digits = {}
 		for _, id in ipairs(ids) do digits[#digits + 1] = tostring(id):match("%d+") or "x" end
 		local cid = "combo:" .. table.concat(digits, "+")
+		if anyCut then
+			local ck = {}
+			for i = 1, #ids do ck[i] = cuts and cuts[i] and tostring(math.floor(cuts[i] * 100 + 0.5)) or "f" end
+			cid = cid .. ".c" .. table.concat(ck, "_")
+			name = (name .. " (cut-off)"):sub(1, 70)
+		end
 
 		local joints = {}
 		for _, n in ipairs(order) do
@@ -35286,9 +35377,21 @@ do
 		return cid, name, #ids, lastT
 	end
 
-	function CB.make(ids, force, onDone)
+	CB.list, CB.meta = {}, {}
+	function CB.register(cid, name, n, len, ids)
+		if not CB.meta[cid] then table.insert(CB.list, 1, cid) end
+		CB.meta[cid] = { name = name, n = n, len = len, t = os.time(), ids = table.clone(ids) }
+		if X.cmbRender then pcall(X.cmbRender) end
+	end
+
+	function CB.make(ids, force, onDone, cuts)
 		local sig = table.concat(ids, "|")
-		if not force and (CB.made[sig] or CB.count >= 30) then return end
+		if cuts then
+			local ck = {}
+			for i = 1, #ids do ck[i] = cuts[i] and tostring(math.floor(cuts[i] * 10 + 0.5)) or "f" end
+			sig = sig .. "#" .. table.concat(ck, ",")
+		end
+		if not force and (CB.made[sig] or CB.count >= 200) then return end
 		CB.made[sig] = true
 		task.spawn(function()
 			for _, id in ipairs(ids) do
@@ -35306,7 +35409,7 @@ do
 					end
 				end
 			end
-			local ok, cid, name, n, len = pcall(CB.build, ids)
+			local ok, cid, name, n, len = pcall(CB.build, ids, cuts)
 			if not ok then
 				out("Auto-combine failed: " .. tostring(cid))
 				return
@@ -35314,10 +35417,29 @@ do
 			CB.count += 1
 			CB.srcIds = CB.srcIds or {}
 			CB.srcIds[cid] = table.clone(ids)
-			X.edsSave(cid)
-			out(string.format("Combined %d animations into \"%s\" (%.2fs). It is in Saved > Saved edits.", n, name, len))
+			CB.register(cid, name, n, len, ids)
+			out(string.format("Combined %d animations into \"%s\" (%.2fs). It is in the Combos tab.", n, name, len))
 			if onDone then onDone(cid, name) end
 		end)
+	end
+
+	-- chain finished: keep only the links that were really cut off or really followed one another
+	local function finishChain(ch)
+		local ids, cuts = {}, {}
+		local any = false
+		for i, rec in ipairs(ch.recs) do
+			local nxt = ch.recs[i + 1]
+			ids[#ids + 1] = rec.id
+			cuts[#ids] = rec.cut
+			if rec.cut then any = true end
+			-- the next one started while this one was still running, but this one was NOT cut: it is an overlay, not a combo
+			if nxt and nxt.overlapped and not rec.cut and nxt.t - rec.t < (rec.dur or 0) - 0.25 then
+				ids[#ids], cuts[#ids] = nil, nil
+				if #ids >= 2 then CB.make(ids, false, nil, any and cuts or nil) end
+				ids, cuts, any = {}, {}, false
+			end
+		end
+		if #ids >= 2 then CB.make(ids, false, nil, any and cuts or nil) end
 	end
 
 	local function onTrack(track)
@@ -35328,50 +35450,73 @@ do
 		local id = anim and anim.AnimationId or ""
 		if id == "" or excluded[id] or blocked[id] then return end
 		local now = os.clock()
-		local dur = math.max(track.Length, 0.1) / math.max(track.Speed, 0.05)
-		local rec = { id = id, t = now, endT = now + dur }
+		local spd = math.max(track.Speed, 0.05)
+		local dur = math.max(track.Length, 0.1) / spd
+		local rec = { id = id, t = now, endT = now + dur, dur = dur, playing = true }
 		CB.recent[#CB.recent + 1] = rec
 		while #CB.recent > 12 do table.remove(CB.recent, 1) end
 		pcall(function()
-			track.Stopped:Connect(function() rec.endT = os.clock() end)
+			track.Stopped:Connect(function()
+				rec.playing = false
+				rec.endT = os.clock()
+				-- stopped before its own length was over = the game cut it off
+				local played = (rec.endT - rec.t) * math.max(track.Speed, 0.05)
+				local len = track.Length
+				if len > 0 and played < len - 0.08 then rec.cut = math.max(played, 0.05) end
+			end)
 		end)
 		if not CB.on then return end
 		local ch = CB.chain
-		local d = ch and (now - ch.last.endT) or nil
-		if ch and d <= CB.gap and d >= -0.5 and ch.last.id ~= id and #ch.ids < 6 then
-			ch.ids[#ch.ids + 1] = id
+		local last = ch and ch.last
+		local d = nil
+		if last then d = last.playing and 0 or (now - last.endT) end
+		if ch and d <= CB.gap and last.id ~= id and #ch.recs < 12 then
+			rec.overlapped = last.playing or nil
+			ch.recs[#ch.recs + 1] = rec
 			ch.last = rec
 			ch.stamp += 1
-			if #ch.ids == 2 then out("Auto-combine: chaining " .. nm(ch.ids[1]) .. " + " .. nm(id) .. " ...") end
+			if #ch.recs == 2 then out("Auto-combine: chaining " .. nm(ch.recs[1].id) .. " + " .. nm(id) .. " ...") end
 		else
-			ch = { ids = { id }, last = rec, stamp = 1 }
+			if ch and #ch.recs >= 2 then
+				CB.chain = nil
+				finishChain(ch)
+			end
+			ch = { recs = { rec }, last = rec, stamp = 1 }
 			CB.chain = ch
 		end
 		local stamp = ch.stamp
-		task.delay(dur + CB.gap + 0.3, function()
+		-- wait until the last animation is over (or was cut) plus the gap, then close the chain
+		task.spawn(function()
+			while Run.alive and CB.chain == ch and ch.stamp == stamp do
+				local l = ch.last
+				if not l.playing and os.clock() - l.endT > CB.gap + 0.2 then break end
+				if l.playing and os.clock() - l.t > l.dur + CB.gap + 3 then break end
+				task.wait(0.1)
+			end
 			if CB.chain == ch and ch.stamp == stamp then
 				CB.chain = nil
-				if #ch.ids >= 2 then CB.make(ch.ids) end
+				finishChain(ch)
 			end
 		end)
 	end
 
 	function CB.manual(btn)
-		local ids, lastId = {}, nil
+		local ids, lastId, cuts = {}, nil, {}
 		local now = os.clock()
 		for _, r in ipairs(CB.recent) do
 			if now - r.t <= 15 and r.id ~= lastId and not excluded[r.id] and not blocked[r.id] then
 				ids[#ids + 1] = r.id
+				cuts[#ids] = r.cut
 				lastId = r.id
 			end
 		end
-		while #ids > 6 do table.remove(ids, 1) end
+		while #ids > 6 do table.remove(ids, 1) table.remove(cuts, 1) end
 		if #ids < 2 then
 			out("Auto-combine: play at least 2 different animations first (it remembers the last 15 seconds, excluded ones are skipped)")
 			if btn and btn.Parent then K.flash(btn, "Need 2") end
 			return
 		end
-		CB.make(ids, true)
+		CB.make(ids, true, nil, cuts)
 		if btn and btn.Parent then K.flash(btn, "Combining") end
 	end
 
@@ -35389,6 +35534,123 @@ do
 	end
 	if lp.Character then task.spawn(hook, lp.Character) end
 	table.insert(Run.conns, lp.CharacterAdded:Connect(function(ch) task.spawn(hook, ch) end))
+end
+
+-- ---------- Combos tab: combined animations live here (not in Saved unless you press Save) ----------
+do
+	local CB = X.combo
+	local function nmc(cid) return tostring(K.animName(cid)) end
+
+	function X.cmbRender()
+		local sf = lists.Combos
+		local page = X.cmbPage
+		if not (sf and sf.Parent and page) then return end
+		-- toolbar
+		if not (X.cmbBar and X.cmbBar.Parent) then X.cmbBar = X.mkBar(page, 2, 30) end
+		local bar = X.cmbBar
+		for _, c in ipairs(bar:GetChildren()) do
+			if c:IsA("GuiObject") then c:Destroy() end
+		end
+		X.mkTool(bar, CB.on and "Auto-combine: ON" or "Auto-combine: OFF", 140, CB.on and C.sel or C.btn, function()
+			CB.on = not CB.on
+			X.cmbRender()
+		end)
+		X.mkTool(bar, "Combine recent", 122, C.green, function(b) CB.manual(b) end)
+		X.mkTool(bar, "Gap " .. CB.gap .. "s", 76, C.btn, function()
+			local steps = { 0.25, 0.5, 1, 2 }
+			local nxt = steps[1]
+			for i, v in ipairs(steps) do
+				if v == CB.gap then
+					nxt = steps[i % #steps + 1]
+					break
+				end
+			end
+			CB.gap = nxt
+			X.cmbRender()
+		end)
+		X.mkTool(bar, "Clear all", 80, C.danger, function()
+			CB.list, CB.meta = {}, {}
+			X.cmbRender()
+		end)
+		-- tab title + info
+		local tb = tabButtons.Combos
+		if tb then tb.Text = #CB.list > 0 and string.format("Combos (%d)", #CB.list) or "Combos" end
+		if X.cmbInfo then
+			X.cmbInfo.Text = "Combined animations (cut-off parts trimmed, with their SFX / VFX). They are not saved: press Save on one to keep it in the Saved tab."
+		end
+		-- rows
+		for _, c in ipairs(sf:GetChildren()) do
+			if c:IsA("GuiObject") then c:Destroy() end
+		end
+		if #CB.list == 0 then
+			local l = Instance.new("TextLabel")
+			l.Size = UDim2.new(1, -6, 0, 60)
+			l.BackgroundTransparency = 1
+			l.TextWrapped = true
+			l.Text = "Nothing yet. Auto-combine joins moves that follow each other or get cut off by the next one. You can also play a few moves and press Combine recent."
+			l.TextColor3 = C.sub
+			l.Font = Th.font
+			l.TextSize = 14
+			l.Parent = sf
+			return
+		end
+		for i, cid in ipairs(CB.list) do
+			local m = CB.meta[cid]
+			if m and details[cid] then
+				local v, sn = 0, 0
+				for _, e in ipairs(X.fxEdit[cid] or {}) do
+					if e.kind == "vfx" then v += 1 elseif e.kind == "sfx" then sn += 1 end
+				end
+				local row = Instance.new("Frame")
+				row.Size = UDim2.new(1, -6, 0, 78)
+				row.BackgroundColor3 = i % 2 == 1 and C.row1 or C.row2
+				row.BorderSizePixel = 0
+				row.LayoutOrder = i
+				row.Parent = sf
+				local lbl = Instance.new("TextLabel")
+				lbl.Position = UDim2.new(0, 8, 0, 2)
+				lbl.Size = UDim2.new(1, -16, 0, 36)
+				lbl.BackgroundTransparency = 1
+				lbl.RichText = true
+				lbl.TextXAlignment = Enum.TextXAlignment.Left
+				lbl.TextTruncate = Enum.TextTruncate.AtEnd
+				lbl.Font = Th.font
+				lbl.TextSize = 15
+				lbl.TextColor3 = C.text
+				lbl.Text = string.format('<b>%s</b>\n<font color="%s">%d parts | %.2fs | %d vfx, %d sfx events%s</font>',
+					K.esc(nmc(cid)), K.hex(C.sub), m.n or 0, m.len or 0, v, sn, X.sv.map[cid] and " | saved" or "")
+				lbl.Parent = row
+				local tools = X.mkBar(row, 40, 34)
+				X.mkTool(tools, "View code", 82, C.sel, function() X.openAnimViewer(cid) end)
+				X.mkTool(tools, "Combo tools", 100, C.sel, function() X.cmbResult(cid) end)
+				X.mkTool(tools, "Copy", 52, C.sel, function(b)
+					local ok, code = pcall(X.cmbCode, cid)
+					if ok and code then
+						toClip(Clip.stamp(code), "the combined script")
+						K.flash(b, "Copied!")
+					else
+						K.flash(b, "Error")
+					end
+				end)
+				X.mkTool(tools, "Preview", 70, C.green, function() X.pvOpen(cid, { id = cid, name = nmc(cid) }) end)
+				X.mkTool(tools, "Play parts", 86, C.green, function()
+					if m.ids then CB.playSeq(table.clone(m.ids)) end
+				end)
+				X.mkTool(tools, "Save", 54, C.btn, function(b)
+					X.edsSave(cid, b)
+					if X.svReady and X.svRender then pcall(X.svRender) end
+					X.cmbRender()
+				end)
+				X.mkTool(tools, "Remove", 66, C.danger, function()
+					local at = table.find(CB.list, cid)
+					if at then table.remove(CB.list, at) end
+					CB.meta[cid] = nil
+					X.cmbRender()
+				end)
+			end
+		end
+	end
+	pcall(X.cmbRender)
 end
 
 -- ---------- manual combine window (opened from the Logged animations tab) ----------
@@ -40040,7 +40302,7 @@ saveSettings = function()
 			excluded = labelsFor(excluded, animLabel),
 			blocked = labelsFor(blocked, animLabel),
 			logVariants = X.variants, strictFX = X.strict, fxAll = X.fxAll, guiSize = X.guiSize, logCutscenes = X.cutscenes, logMovement = X.logMove,
-			autoCombineV2 = X.combo and X.combo.on, comboGap = X.combo and X.combo.gap,
+			autoCombineV3 = X.combo and X.combo.on, comboGap = X.combo and X.combo.gap,
 			blockedVFX = labelsFor(X.blockV, vfxLabel),
 			blockedSFX = labelsFor(X.blockS, sfxLabel),
 			excludedVFX = labelsFor(excludedVFX, vfxLabel),
