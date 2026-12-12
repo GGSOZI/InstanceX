@@ -26611,6 +26611,35 @@ local cur, shot
 local pose = {}
 local blendFrom, blendT = nil, 1
 local lastEdge = 0
+local detached, shotDisabled = {}, false
+
+local function notify(text)
+	print("[Instance X Movement] " .. text)
+	pcall(function()
+		game:GetService("StarterGui"):SetCore("SendNotification", { Title = "Movement", Text = text, Duration = 4 })
+	end)
+end
+
+-- while one of your moves plays the game's Animator is taken off the character (it would overwrite the joints
+-- every frame), and it is put back afterwards
+local function detachAnimators()
+	if not hum then return end
+	for _, d in ipairs(hum:GetChildren()) do
+		if d:IsA("Animator") then
+			detached[#detached + 1] = d
+			d.Parent = nil
+		end
+	end
+end
+
+local function reattachAnimators()
+	if #detached == 0 or not hum or not hum.Parent then detached = {} return end
+	for _, a in ipairs(hum:GetChildren()) do
+		if a:IsA("Animator") then a:Destroy() end
+	end
+	for _, a in ipairs(detached) do a.Parent = hum end
+	detached = {}
+end
 
 local function sample(a, t, out)
 	local fr, times = a.frames, a.times
@@ -26731,7 +26760,9 @@ local function gameBusy()
 	local busy = false
 	for _, tr in ipairs(animator:GetPlayingAnimationTracks()) do
 		local pv = tr.Priority.Value
-		if pv >= 2 and pv <= 5 then
+		-- only a one-shot Action animation (an attack, ...) hands control back to the game;
+		-- looping ones are the game's own idle / walk and are stopped like the rest
+		if pv >= 2 and pv <= 5 and not tr.Looped then
 			if tr.WeightCurrent > 0.05 then busy = true end
 		elseif take then
 			pcall(function() tr:Stop(0) end)
@@ -26758,6 +26789,29 @@ local function setup(c)
 	take = TAKE_OVER and active
 	animate = c:FindFirstChild("Animate")
 	if take and animate then pcall(function() animate.Disabled = true end) end
+	local wrong = 0
+	for _, a in pairs(ANIMS) do
+		if a.rig ~= hum.RigType.Name then wrong = wrong + 1 end
+	end
+	if wrong > 0 then
+		notify(wrong .. " animation(s) were captured on another rig than your character (" .. hum.RigType.Name .. ") and cannot play - copy again with Convert to " .. hum.RigType.Name)
+	end
+end
+
+local function startShot(a)
+	snapshot()
+	shot = { a = a, t = 0 }
+	if animate and not take then
+		shotDisabled = true
+		pcall(function() animate.Disabled = true end)
+	end
+	detachAnimators()
+end
+
+local function endShot()
+	reattachAnimators()
+	if shotDisabled and animate then pcall(function() animate.Disabled = false end) end
+	shotDisabled = false
 end
 
 local function makeTool(def)
@@ -26766,12 +26820,23 @@ local function makeTool(def)
 	tool.ToolTip = def.name
 	tool.RequiresHandle = false
 	tool.CanBeDropped = false
-	tool.Activated:Connect(function()
-		if not alive or not hum or hum.Health <= 0 then return end
+	local function trigger()
+		if not alive or not hum or hum.Health <= 0 or shot then return end
 		local a = ANIMS[def.key]
-		if not a or a.rig ~= hum.RigType.Name then return end
-		snapshot()
-		shot = { a = a, t = 0 }
+		if not a then return end
+		if a.rig ~= hum.RigType.Name then
+			notify(def.name .. " was captured on " .. tostring(a.rig) .. " but your character is " .. hum.RigType.Name)
+			return
+		end
+		startShot(a)
+	end
+	tool.Activated:Connect(trigger)
+	-- one tap on the hotbar plays it (phones): the tool is put away again right after
+	tool.Equipped:Connect(function()
+		trigger()
+		task.defer(function()
+			pcall(function() if hum and tool.Parent == char then hum:UnequipTools() end end)
+		end)
 	end)
 	return tool
 end
@@ -26802,7 +26867,12 @@ table.insert(conns, RunService.Heartbeat:Connect(function(dt)
 
 	if shot then
 		shot.t = shot.t + dt
-		if shot.t > shot.a.len then shot = nil end
+		if shot.t > shot.a.len then
+			shot = nil
+			endShot()
+		else
+			detachAnimators()
+		end
 	end
 
 	if not shot then
@@ -26873,6 +26943,7 @@ env.StopInstanceXMovement = function()
 	alive = false
 	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
 	for _, m in pairs(motors) do pcall(function() m.Transform = CFrame.new() end) end
+	pcall(reattachAnimators)
 	if animate then pcall(function() animate.Disabled = false end) end
 	env.StopInstanceXMovement = nil
 end
@@ -26880,6 +26951,9 @@ end
 task.spawn(function()
 	setup(lp.Character or lp.CharacterAdded:Wait())
 	giveTools()
+	local nTools = 0
+	for _ in ipairs(TOOLS) do nTools = nTools + 1 end
+	notify("Movement loaded" .. (nTools > 0 and (" - tap a tool in your hotbar to play it (" .. nTools .. ")") or ""))
 end)
 ]===]
 
@@ -27673,6 +27747,46 @@ if LIGHT and LIGHT ~= "" then
 	if f then pcall(f) end
 end
 
+-- every mesh is loaded at the same time first (once per mesh, however many parts use it)
+do
+	local IS = game:GetService("InsertService")
+	local MES = env0.__IX_MESHES
+	if not MES then
+		MES = {}
+		env0.__IX_MESHES = MES
+	end
+	local seen, list = {}, {}
+	for _, job in ipairs(JOBS) do
+		for id in job.code:gmatch('mk%("MeshPart", "([^"]+)"%)') do
+			if not seen[id] then
+				seen[id] = true
+				list[#list + 1] = id
+			end
+		end
+	end
+	local DCF, DRF = Enum.CollisionFidelity.Default, Enum.RenderFidelity.Automatic
+	local total, nextI, running = #list, 1, 0
+	for _ = 1, math.min(32, total) do
+		running = running + 1
+		task.spawn(function()
+			while true do
+				local i = nextI
+				if i > total then break end
+				nextI = i + 1
+				local id = list[i]
+				local key = id .. "|" .. tostring(DCF) .. "|" .. tostring(DRF)
+				if MES[key] == nil then
+					local ok, m = pcall(function() return IS:CreateMeshPartAsync(id, DCF, DRF) end)
+					MES[key] = (ok and m) or false
+				end
+			end
+			running = running - 1
+		end)
+	end
+	local t0 = os.clock()
+	while running > 0 and os.clock() - t0 < 120 do task.wait() end
+end
+
 local GUINAMES = {}
 local lastY = os.clock()
 for i, job in ipairs(JOBS) do
@@ -27687,7 +27801,7 @@ for i, job in ipairs(JOBS) do
 	else
 		warn("[Instance X] part " .. i .. " did not compile: " .. tostring(err))
 	end
-	if os.clock() - lastY > 0.03 then
+	if os.clock() - lastY > 0.1 then
 		task.wait()
 		lastY = os.clock()
 	end
@@ -27775,7 +27889,7 @@ for _, q in ipairs(queue) do
 		local ok, e = pcall(q.fn)
 		if not ok then warn("[Instance X] " .. q.name .. ": " .. tostring(e)) end
 	end)
-	if os.clock() - lastQ > 0.03 then
+	if os.clock() - lastQ > 0.1 then
 		task.wait()
 		lastQ = os.clock()
 	end
@@ -42319,13 +42433,14 @@ function L.codeFrom(nodes, meta, opts)
 	end
 	add("}")
 	add("")
+	add("local function assign(o, k, v) o[k] = v end")
 	add("local made = {}")
 	add("for i, d in ipairs(data) do")
 	add("\tlocal okNew, obj = pcall(Instance.new, d[2])")
 	add("\tif okNew then")
 	add("\t\tlocal p = d[3]")
 	add("\t\tfor j = 1, #p, 2 do")
-	add("\t\t\tpcall(function() obj[p[j]] = p[j + 1] end)")
+	add("\t\t\tpcall(assign, obj, p[j], p[j + 1])")
 	add("\t\tend")
 	add("\t\tmade[i] = obj")
 	add("\t\tif d[1] == 0 then")
@@ -46738,7 +46853,7 @@ end
 			else
 				fails[it.n] = (okP and why) or tostring(res)
 			end
-			task.wait(0.15)
+			task.wait()
 			nextOne()
 		end
 		task.spawn(nextOne)
@@ -47849,13 +47964,50 @@ end]]
 			"-- Tool copy by UI Copier (DuaKNo): " .. tool.Name,
 			"-- Client side copy. Anything that needs the original server will not work in other games.",
 			"local lp = game:GetService(\"Players\").LocalPlayer",
-			"local function set(o, k, v) if not pcall(function() o[k] = v end) and sethiddenproperty then pcall(sethiddenproperty, o, k, v) end end",
+			"local function assign(o, k, v) o[k] = v end",
+			"local function set(o, k, v) if not pcall(assign, o, k, v) and sethiddenproperty then pcall(sethiddenproperty, o, k, v) end end",
 			"local InsertService = game:GetService(\"InsertService\")",
 			[==[
+-- every mesh is loaded once (a copy of it is used for the next part with the same mesh) and all of them are
+-- loaded at the same time, instead of one after the other
+local MESHES = ((getgenv and getgenv()) or _G)
+MESHES.__IX_MESHES = MESHES.__IX_MESHES or {}
+MESHES = MESHES.__IX_MESHES
+local function fetchMesh(id, cf, rf)
+	local key = id .. "|" .. tostring(cf) .. "|" .. tostring(rf)
+	local t = MESHES[key]
+	if t == nil then
+		local ok, m = pcall(function() return InsertService:CreateMeshPartAsync(id, cf, rf) end)
+		t = (ok and m) or false
+		MESHES[key] = t
+	end
+	return t
+end
+local function prefetchMeshes(list)
+	local total, nextI, running = #list, 1, 0
+	for _ = 1, math.min(32, total) do
+		running += 1
+		task.spawn(function()
+			while true do
+				local i = nextI
+				if i > total then break end
+				nextI = i + 1
+				local e = list[i]
+				pcall(fetchMesh, e[1], e[2], e[3])
+			end
+			running -= 1
+		end)
+	end
+	local t0 = os.clock()
+	while running > 0 and os.clock() - t0 < 90 do task.wait() end
+end
 local function mkMesh(id, cf, rf, size, msize, tex)
 	if id ~= "" then
-		local ok, m = pcall(function() return InsertService:CreateMeshPartAsync(id, cf, rf) end)
-		if ok and m then return m end
+		local t = fetchMesh(id, cf, rf)
+		if t then
+			local m = t:Clone()
+			if m then return m end
+		end
 	end
 	-- there is an id: use it. Next try a MeshPart whose MeshId is set directly (some executors allow it)
 	if id ~= "" then
@@ -47885,20 +48037,35 @@ local function mkMesh(id, cf, rf, size, msize, tex)
 	end
 	return p
 end
+local KEEP, keeping = {}, false
 local function keepMesh(o, size, tex)
+	KEEP[#KEEP + 1] = { o, size, tex }
+	if keeping then return end
+	keeping = true
+	-- one loop for all the meshes (not one thread per mesh)
 	task.spawn(function()
 		for i = 1, 70 do
 			task.wait(i <= 10 and 0.4 or 1)
-			if not o.Parent then return end
-			pcall(function()
-				if o.Size ~= size then set(o, "Size", size) end
-				if tex ~= "" and o.ClassName == "MeshPart" and o.TextureID ~= tex then set(o, "TextureID", tex) end
-			end)
+			local alive = false
+			for _, e in ipairs(KEEP) do
+				local mo, msize, mtex = e[1], e[2], e[3]
+				if mo.Parent then
+					alive = true
+					pcall(function()
+						if mo.Size ~= msize then set(mo, "Size", msize) end
+						if mtex ~= "" and mo.ClassName == "MeshPart" and mo.TextureID ~= mtex then set(mo, "TextureID", mtex) end
+					end)
+				end
+			end
+			if not alive then break end
 		end
+		keeping = false
+		KEEP = {}
 	end)
 end]==],
 			"local n, srcOf = {}, {}",
 		}
+		local preAt, preList, preSeen = #lines + 1, {}, {}
 		for i, nd in ipairs(nodes) do
 			local o = nd.o
 			if o.ClassName == "MeshPart" then
@@ -47909,6 +48076,14 @@ end]==],
 				local okW, wsz = pcall(function() return o.Size end)
 				local okT, ttx = pcall(function() return o.TextureID end)
 				if okM and tostring(mid) ~= "" then info.meshId += 1 else info.meshNoId += 1 end
+				if okM and tostring(mid) ~= "" then
+					local cfn, rfn = okC and cfid or "Default", okR and rfid or "Automatic"
+					local pk = tostring(mid) .. "|" .. cfn .. "|" .. rfn
+					if not preSeen[pk] then
+						preSeen[pk] = true
+						preList[#preList + 1] = string.format("{%q, Enum.CollisionFidelity.%s, Enum.RenderFidelity.%s}", tostring(mid), cfn, rfn)
+					end
+				end
 				lines[#lines + 1] = string.format("n[%d] = mkMesh(%q, Enum.CollisionFidelity.%s, Enum.RenderFidelity.%s, %s, %s, %q)",
 					i, okM and tostring(mid) or "", okC and cfid or "Default", okR and rfid or "Automatic",
 					(okW and lit(wsz)) or "nil", (okZ and lit(msz)) or "nil", okT and tostring(ttx) or "")
@@ -47970,6 +48145,7 @@ end]==],
 				end
 			end
 		end
+		if #preList > 0 then table.insert(lines, preAt, "prefetchMeshes({ " .. table.concat(preList, ", ") .. " })") end
 		for i, nd in ipairs(nodes) do
 			if nd.parent > 0 then lines[#lines + 1] = "n[" .. i .. "].Parent = n[" .. nd.parent .. "]" end
 		end
@@ -48619,17 +48795,62 @@ function L.structCodeMulti(roots, label, opts)
 	add('local InsertService = game:GetService("InsertService")')
 	add('local lp = game:GetService("Players").LocalPlayer')
 	add("local I = {}")
-	add("local function set(o, p, v) pcall(function() o[p] = v end) end")
+	add("local function assign(o, p, v) o[p] = v end")
+	add("local function set(o, p, v) pcall(assign, o, p, v) end")
+	add("local MESHES = ((getgenv and getgenv()) or _G)")
+	add("MESHES.__IX_MESHES = MESHES.__IX_MESHES or {}")
+	add("MESHES = MESHES.__IX_MESHES")
+	add("local DCF, DRF = Enum.CollisionFidelity.Default, Enum.RenderFidelity.Automatic")
+	add("local function fetchMesh(id)")
+	add('\tlocal key = id .. "|" .. tostring(DCF) .. "|" .. tostring(DRF)')
+	add("\tlocal t = MESHES[key]")
+	add("\tif t == nil then")
+	add("\t\tlocal ok, m = pcall(function() return InsertService:CreateMeshPartAsync(id, DCF, DRF) end)")
+	add("\t\tt = (ok and m) or false")
+	add("\t\tMESHES[key] = t")
+	add("\tend")
+	add("\treturn t")
+	add("end")
+	add("local function prefetchMeshes(list)")
+	add("\tlocal total, nextI, running = #list, 1, 0")
+	add("\tfor _ = 1, math.min(32, total) do")
+	add("\t\trunning += 1")
+	add("\t\ttask.spawn(function()")
+	add("\t\t\twhile true do")
+	add("\t\t\t\tlocal i = nextI")
+	add("\t\t\t\tif i > total then break end")
+	add("\t\t\t\tnextI = i + 1")
+	add("\t\t\t\tpcall(fetchMesh, list[i])")
+	add("\t\t\tend")
+	add("\t\t\trunning -= 1")
+	add("\t\tend)")
+	add("\tend")
+	add("\tlocal t0 = os.clock()")
+	add("\twhile running > 0 and os.clock() - t0 < 90 do task.wait() end")
+	add("end")
 	add("local function mk(class, meshId)")
 	add('\tif class == "MeshPart" then')
 	add("\t\tif meshId then")
-	add("\t\t\tlocal ok, m = pcall(function() return InsertService:CreateMeshPartAsync(meshId, Enum.CollisionFidelity.Default, Enum.RenderFidelity.Automatic) end)")
-	add("\t\t\tif ok and m then return m end")
+	add("\t\t\tlocal t = fetchMesh(meshId)")
+	add("\t\t\tif t then")
+	add("\t\t\t\tlocal m = t:Clone()")
+	add("\t\t\t\tif m then return m end")
+	add("\t\t\tend")
 	add("\t\tend")
 	add('\t\treturn Instance.new("Part")')
 	add("\tend")
 	add("\treturn Instance.new(class)")
 	add("end")
+	do
+		local pre, preSeen = {}, {}
+		for _, r in ipairs(items) do
+			if r.meshId and not preSeen[r.meshId] then
+				preSeen[r.meshId] = true
+				pre[#pre + 1] = string.format("%q", r.meshId)
+			end
+		end
+		if #pre > 0 then add("prefetchMeshes({ " .. table.concat(pre, ", ") .. " })") end
+	end
 	for i, r in ipairs(items) do
 		if r.meshId then
 			add(string.format("I[%d] = mk(%q, %q)", i, r.class, r.meshId))
