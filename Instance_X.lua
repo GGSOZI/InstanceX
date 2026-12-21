@@ -17778,6 +17778,7 @@ Main = (function()
 		actionApp("VFX Editor", "Honey", "openVfx")
 		actionApp("Anim Editor", "ScriptEdit", "openAnim")
 		actionApp("Create Anim", "Watcher", "createAnim")
+		actionApp("Record Pose", "Watcher", "recordPose")
 		actionApp("SFX Editor", "Executor", "openSfx")
 		actionApp("FX Editor", "Object", "openFx")
 		actionApp("FX Library", "Output", "openLib")
@@ -19608,6 +19609,7 @@ if loaded then
 	if X.GUI_FACTOR[loaded.guiSize] then X.guiSize = loaded.guiSize end
 	if type(loaded.logCutscenes) == "boolean" then X.cutscenes = loaded.logCutscenes end
 	if type(loaded.logMovement) == "boolean" then X.logMove = loaded.logMovement end
+	if type(loaded.cut) == "table" then X.cutLoad = loaded.cut end
 	X.comboLoad = { on = loaded.autoCombineV3, gap = loaded.comboGap }
 	applyMap(X.blockV, loaded.blockedVFX, vfxLabel)
 	applyMap(X.blockS, loaded.blockedSFX, sfxLabel)
@@ -19963,9 +19965,12 @@ function K.attachMount(att, model)
 	if not att then return nil end
 	local part = att.Parent
 	if part and part:IsA("BasePart") then
-		if model and part:IsDescendantOf(model) then return { part = part.Name, cf = att.CFrame } end
 		local root = model and model:FindFirstChild("HumanoidRootPart")
 		local world = part.CFrame * att.CFrame
+		if model and part:IsDescendantOf(model) then
+			-- rcf: the same spot relative to the root, used when the rig that plays it has no part with this name
+			return { part = part.Name, cf = att.CFrame, rcf = root and root.CFrame:ToObjectSpace(world) or nil }
+		end
 		return { part = nil, cf = root and root.CFrame:ToObjectSpace(world) or world }
 	end
 	return nil
@@ -19977,8 +19982,10 @@ function K.mountInfo(inst, model)
 		return K.attachMount(parent, model) or { cf = CFrame.new() }
 	end
 	if parent and parent:IsA("BasePart") then
-		if model and parent:IsDescendantOf(model) then return { part = parent.Name, cf = CFrame.new() } end
 		local root = model and model:FindFirstChild("HumanoidRootPart")
+		if model and parent:IsDescendantOf(model) then
+			return { part = parent.Name, cf = CFrame.new(), rcf = root and root.CFrame:ToObjectSpace(parent.CFrame) or nil }
+		end
 		return { part = nil, cf = root and root.CFrame:ToObjectSpace(parent.CFrame) or parent.CFrame }
 	end
 	return { part = nil, cf = CFrame.new() }
@@ -20011,6 +20018,11 @@ function K.buildSFXEvent(s, _model, t)
 	}
 	local len, speed = s.TimeLength, math.max(s.PlaybackSpeed, 0.1)
 	if len > 0 and not s.Looped then ev.dur = len / speed end
+	if ev.pos then
+		-- where the sound comes from (a hand, an attachment, a spot in the world): played from the same place
+		local okM, mi = pcall(K.mountInfo, s, _model or lp.Character)
+		if okM and mi then ev.mount = mi end
+	end
 	return ev
 end
 
@@ -20583,9 +20595,29 @@ local function resolveSwap(alt)
 	return nil
 end
 
+-- another rig names its parts differently (R6 "Right Arm" / R15 "RightHand"): try the matching part
+local PART_ALIAS = {
+	["Torso"] = { "UpperTorso", "LowerTorso" }, ["UpperTorso"] = { "Torso" }, ["LowerTorso"] = { "Torso" },
+	["Right Arm"] = { "RightHand", "RightLowerArm", "RightUpperArm" }, ["Left Arm"] = { "LeftHand", "LeftLowerArm", "LeftUpperArm" },
+	["Right Leg"] = { "RightFoot", "RightLowerLeg", "RightUpperLeg" }, ["Left Leg"] = { "LeftFoot", "LeftLowerLeg", "LeftUpperLeg" },
+	["RightHand"] = { "Right Arm" }, ["RightLowerArm"] = { "Right Arm" }, ["RightUpperArm"] = { "Right Arm" },
+	["LeftHand"] = { "Left Arm" }, ["LeftLowerArm"] = { "Left Arm" }, ["LeftUpperArm"] = { "Left Arm" },
+	["RightFoot"] = { "Right Leg" }, ["RightLowerLeg"] = { "Right Leg" }, ["RightUpperLeg"] = { "Right Leg" },
+	["LeftFoot"] = { "Left Leg" }, ["LeftLowerLeg"] = { "Left Leg" }, ["LeftUpperLeg"] = { "Left Leg" },
+}
+local function findPart(name)
+	local p = fxChar:FindFirstChild(name, true)
+	if p then return p end
+	for _, alt in ipairs(PART_ALIAS[name] or {}) do
+		p = fxChar:FindFirstChild(alt, true)
+		if p then return p end
+	end
+	return nil
+end
+
 local function mountFor(m)
 	local att = Instance.new("Attachment")
-	local part = m and m.part and fxChar:FindFirstChild(m.part, true)
+	local part = m and m.part and findPart(m.part)
 	if part and part:IsA("BasePart") then
 		att.CFrame = m.cf or CFrame.new()
 		att.Parent = part
@@ -20598,7 +20630,7 @@ local function mountFor(m)
 	p.CanTouch = false
 	p.Transparency = 1
 	p.Size = Vector3.new(0.2, 0.2, 0.2)
-	p.CFrame = fxRoot.CFrame * ((m and m.cf) or CFrame.new())
+	p.CFrame = fxRoot.CFrame * ((m and ((m.part and m.rcf) or m.cf)) or CFrame.new())
 	p:SetAttribute("_Replay", true)
 	p.Parent = workspace
 	att.Parent = p
@@ -20654,7 +20686,7 @@ local function playObj(e)
 		holder:Destroy()
 		return
 	end
-	local attached = e.mount and e.mount.part and fxChar:FindFirstChild(e.mount.part, true)
+	local attached = e.mount and e.mount.part and findPart(e.mount.part)
 	local pivotCF
 	if attached and attached:IsA("BasePart") then
 		pivotCF = attached.CFrame * e.mount.cf
@@ -20762,6 +20794,118 @@ local function playGui(e)
 	task.delay((e.dur or g.dur or 3) + 0.5, function() pcall(function() root:Destroy() end) end)
 end
 
+-- Private / blocked audio cannot be downloaded (Roblox only gives it to the game that owns it).
+-- With this on, the script looks for a PUBLIC sound with the same name and the closest length and plays that instead.
+local AUTO_PUBLIC_SFX = true
+local PUBLIC_SFX = {}
+local HttpService = game:GetService("HttpService")
+
+local function httpJson(url)
+	local rq = request or http_request or (syn and syn.request) or (fluxus and fluxus.request)
+	if not rq then return nil end
+	local ok, res = pcall(rq, { Url = url, Method = "GET", Headers = { ["Accept"] = "application/json" } })
+	if not ok or type(res) ~= "table" or not (res.Success or res.StatusCode == 200) then return nil end
+	local okJ, data = pcall(function() return HttpService:JSONDecode(res.Body) end)
+	return okJ and data or nil
+end
+
+local function soundLoads(id, wait)
+	local s = Instance.new("Sound")
+	s:SetAttribute("_Replay", true)
+	s.Volume = 0
+	s.SoundId = id
+	s.Parent = SoundService
+	local t0 = os.clock()
+	while os.clock() - t0 < (wait or 3) and not (s.IsLoaded and s.TimeLength > 0) do task.wait(0.1) end
+	local ok, len = s.IsLoaded and s.TimeLength > 0, s.TimeLength
+	pcall(function() s:Destroy() end)
+	return ok, len
+end
+
+local function publicFor(name, target)
+	local base = tostring(name or ""):gsub("(%l)(%u)", "%1 %2"):gsub("[_%-%.%d]+", " "):gsub("%s+", " ")
+	base = base:match("^%s*(.-)%s*$") or ""
+	local words = {}
+	if #base >= 3 and base:lower() ~= "sound" then
+		words[#words + 1] = base
+		words[#words + 1] = base .. " sound effect"
+	end
+	words[#words + 1] = "sound effect"
+	for _, kw in ipairs(words) do
+		local data = httpJson("https://apis.roblox.com/toolbox-service/v1/marketplace/3?keyword=" .. HttpService:UrlEncode(kw) .. "&num=20&pageNumber=0&sortType=Relevance")
+		local ids = {}
+		for _, it in ipairs(data and data.data or {}) do
+			if it.id then ids[#ids + 1] = it.id end
+		end
+		local n = math.min(#ids, 10)
+		if n > 0 then
+			local res, pending = {}, n
+			for i = 1, n do
+				task.spawn(function()
+					local ok, len = soundLoads("rbxassetid://" .. ids[i], 3)
+					res[i] = { id = ids[i], ok = ok, len = len }
+					pending = pending - 1
+				end)
+			end
+			local t0 = os.clock()
+			while pending > 0 and os.clock() - t0 < 6 do task.wait(0.1) end
+			local best, bestScore
+			for i = 1, n do
+				local r = res[i]
+				if r and r.ok then
+					local score = target and math.abs(r.len - target) or i
+					if not bestScore or score < bestScore then best, bestScore = r.id, score end
+				end
+			end
+			if best then return "rbxassetid://" .. best end
+		end
+	end
+	return nil
+end
+
+local function sfxSpeed(e)
+	for _, kv in ipairs(e.props or {}) do
+		if kv[1] == "PlaybackSpeed" then return math.max(tonumber(kv[2]) or 1, 0.1) end
+	end
+	return 1
+end
+
+-- checks every sound before it is due, so the replacement is already known when it plays
+local sfxChecked = {}
+local function prepareSfx(e)
+	local raw
+	for _, kv in ipairs(e.props or {}) do
+		if kv[1] == "SoundId" then raw = tostring(kv[2]) end
+	end
+	if not raw or raw == "" or raw:find("^rbxasset://") or sfxChecked[raw] then return end
+	sfxChecked[raw] = true
+	task.spawn(function()
+		if soundLoads(raw, 3) then return end
+		local alt = resolveSwap(SFX_SWAP[raw] or SFX_SWAP[raw:match("%d+") or ""])
+		if not alt and AUTO_PUBLIC_SFX then alt = publicFor(e.name, e.dur and e.dur * sfxSpeed(e) or nil) end
+		if alt then PUBLIC_SFX[raw] = alt end
+	end)
+end
+
+-- a VFX / SFX that was riding on something that moves follows the recorded path
+local function followPath(holder, e)
+	local path = e.path
+	if not (holder and holder:IsA("BasePart") and type(path) == "table" and #path >= 2) then return end
+	local root0 = fxRoot.CFrame
+	task.spawn(function()
+		local t0, i = os.clock(), 1
+		local last = path[#path][1]
+		while holder.Parent and os.clock() - t0 < last do
+			local t = os.clock() - t0
+			while i < #path - 1 and path[i + 1][1] < t do i += 1 end
+			local a, b = path[i], path[i + 1]
+			local al = math.clamp((t - a[1]) / math.max(b[1] - a[1], 1e-4), 0, 1)
+			holder.CFrame = root0 * a[2]:Lerp(b[2], al)
+			RunService.Heartbeat:Wait()
+		end
+	end)
+end
+
 local function playFX(e)
 	if e.kind == "gui" then return playGui(e) end
 	if e.kind == "obj" then return playObj(e) end
@@ -20770,15 +20914,30 @@ local function playFX(e)
 		local s = Instance.new("Sound")
 		s:SetAttribute("_Replay", true)
 		setProps(s, e.props)
-		s.Parent = e.pos and fxRoot or SoundService
+		local rawNow = tostring(s.SoundId)
+		if PUBLIC_SFX[rawNow] then s.SoundId = PUBLIC_SFX[rawNow] end
+		local sfxHolder
+		if e.pos and e.mount then
+			local att
+			att, sfxHolder = mountFor(e.mount)
+			s.Parent = att
+			followPath(sfxHolder, e)
+		else
+			s.Parent = e.pos and fxRoot or SoundService
+		end
 		s:Play()
 		Debris:AddItem(s, e.dur or 5)
+		if sfxHolder then Debris:AddItem(sfxHolder, (e.dur or 5) + 1) end
 		task.spawn(function()
 			local t0 = os.clock()
 			while s.Parent and not s.IsLoaded and os.clock() - t0 < 2 do task.wait(0.1) end
 			if not s.Parent or (s.IsLoaded and s.TimeLength > 0) then return end
 			local raw = tostring(s.SoundId)
-			local alt = resolveSwap(SFX_SWAP[raw] or SFX_SWAP[raw:match("%d+") or ""])
+			local alt = resolveSwap(SFX_SWAP[raw] or SFX_SWAP[raw:match("%d+") or ""]) or PUBLIC_SFX[raw]
+			if not alt and AUTO_PUBLIC_SFX then
+				alt = publicFor(e.name, e.dur and e.dur * sfxSpeed(e) or nil)
+				if alt then PUBLIC_SFX[raw] = alt end
+			end
 			if alt then
 				pcall(function()
 					s:Stop()
@@ -20786,7 +20945,7 @@ local function playFX(e)
 					s:Play()
 				end)
 			else
-				warn("[FX] sound " .. raw .. " is private/blocked here. Add it to SFX_SWAP to hear it.")
+				warn("[FX] sound " .. raw .. " is private/blocked here and no public match was found. Add it to SFX_SWAP to hear it.")
 			end
 		end)
 		return
@@ -20805,7 +20964,7 @@ local function playFX(e)
 	elseif cls == "Explosion" then
 		fx.BlastPressure = 0
 		fx.DestroyJointRadiusPercent = 0
-		fx.Position = (fxRoot.CFrame * ((e.mount and e.mount.cf) or CFrame.new())).Position
+		fx.Position = (fxRoot.CFrame * ((e.mount and ((e.mount.part and e.mount.rcf) or e.mount.cf)) or CFrame.new())).Position
 		fx.Parent = workspace
 	elseif cls == "ForceField" then
 		fx.Parent = fxChar
@@ -20820,6 +20979,7 @@ local function playFX(e)
 		Debris:AddItem(h1, life)
 	else
 		local att, holder = mountFor(e.mount)
+		followPath(holder, e)
 		if cls == "Fire" or cls == "Smoke" or cls == "Sparkles" then
 			fx.Parent = att.Parent -- these legacy effects need a BasePart
 		else
@@ -20840,6 +21000,10 @@ local function playFX(e)
 end
 
 for _, e in ipairs(FX) do
+	if e.kind == "sfx" then prepareSfx(e) end
+end
+
+for _, e in ipairs(FX) do
 	task.delay(e.t or 0, function()
 		local ok, err = pcall(playFX, e)
 		if not ok then warn("[FX] skipped:", err) end
@@ -20854,8 +21018,9 @@ end
 function K.mountStr(m)
 	if not m then return "nil" end
 	return string.format(
-		"{ part = %s, cf = %s }",
-		m.part and string.format("%q", m.part) or "nil", K.cfStr(m.cf or CFrame.new())
+		"{ part = %s, cf = %s%s }",
+		m.part and string.format("%q", m.part) or "nil", K.cfStr(m.cf or CFrame.new()),
+		m.rcf and (", rcf = " .. K.cfStr(m.rcf)) or ""
 	)
 end
 
@@ -20883,6 +21048,11 @@ function K.evStr(ev)
 	if ev.mount then L[#L + 1] = "\tmount = " .. K.mountStr(ev.mount) .. "," end
 	if ev.att0 then L[#L + 1] = "\tatt0 = " .. K.mountStr(ev.att0) .. "," end
 	if ev.att1 then L[#L + 1] = "\tatt1 = " .. K.mountStr(ev.att1) .. "," end
+	if (ev.kind == "vfx" or ev.kind == "sfx") and ev.path and #ev.path >= 2 then
+		local ps = {}
+		for _, pt in ipairs(ev.path) do ps[#ps + 1] = string.format("{%s, %s}", K.g(pt[1]), K.cfStr(pt[2])) end
+		L[#L + 1] = "\tpath = { " .. table.concat(ps, ", ") .. " },"
+	end
 	if ev.kind == "obj" and ev.spec then
 		L[#L + 1] = "\trel = " .. K.cfStr(ev.rel or CFrame.new()) .. ","
 		L[#L + 1] = "\tspec = " .. K.specStr(ev.spec) .. ","
@@ -23341,6 +23511,7 @@ local function openViewer(titleText, variants, startIndex, toolId)
 		local nm = tostring(titleText or "Code"):gsub("[^%w_%-]+", "_")
 		local var = variants[currentIndex] and variants[currentIndex].name or ""
 		var = tostring(var):gsub("[^%w_%-]+", "_")
+		if X.codeDownload then return X.codeDownload(Clip.stamp(current), nm .. "_" .. var:sub(1, 24), dlBtn, toolId) end
 		X.saveScriptFile(Clip.stamp(current), nm .. "_" .. var:sub(1, 24), dlBtn)
 	end)
 
@@ -23478,7 +23649,7 @@ do
 end
 
 local TAB_DEFS = {
-	{ "Anim", "Animations" }, { "Movement", "Movement" }, { "VFX", "VFX" }, { "SFX", "SFX" }, { "OBJ", "OBJ" }, { "Model", "Model" }, { "Search", "Search" }, { "Explorer", "Explorer" }, { "Saved", "Saved" }, { "Combos", "Combos" }, { "NPC", "NPC Hit" }, { "Design", "Design Script" },
+	{ "Anim", "Animations" }, { "Movement", "Movement" }, { "VFX", "VFX" }, { "SFX", "SFX" }, { "OBJ", "OBJ" }, { "Model", "Model" }, { "Search", "Search" }, { "Explorer", "Explorer" }, { "Saved", "Saved" }, { "Combos", "Combos" }, { "Cutscene", "Cutscene" }, { "NPC", "NPC Hit" }, { "Design", "Design Script" },
 	{ "Filters", "Filters" }, { "Settings", "Settings" }, { "Console", "Console" },
 }
 local tabButtons, tabNames = {}, {}
@@ -23933,6 +24104,12 @@ do
 end
 
 do
+	local page = newPage("Cutscene")
+	X.cutPage = page
+	lists.Cutscene = newList(page, UDim2.new(0, 0, 0, 98), UDim2.new(1, 0, 1, -98))
+end
+
+do
 	local page = newPage("Console")
 	outBox = Instance.new("TextBox")
 	outBox.Size = UDim2.new(1, 0, 1, 0)
@@ -23963,6 +24140,7 @@ local function setTab(name)
 	end
 	if name == "Saved" and X.svReady and X.svRender then pcall(X.svRender) end
 	if name == "Combos" and X.cmbRender then pcall(X.cmbRender) end
+	if name == "Cutscene" and X.cutRender then pcall(X.cutRender) end
 	if name == "NPC" and X.npc and X.npc.render then pcall(X.npc.render) end
 end
 for name, b in pairs(tabButtons) do
@@ -25931,6 +26109,36 @@ fxWindows.durObj = function(inst, ev, since)
 	end)
 end
 
+-- a VFX / SFX that sits on something that moves on its own (a projectile, a summoned part): follow it
+fxWindows.durHost = function(inst, ev, since, model)
+	if (ev.kind ~= "vfx" and ev.kind ~= "sfx") or not ev.mount or ev.mount.part then return end
+	local host = inst.Parent
+	if not host then return end
+	local isAtt = host:IsA("Attachment")
+	local part = isAtt and host.Parent or host
+	if not (part and part:IsA("BasePart")) then return end
+	local root = model and model:FindFirstChild("HumanoidRootPart")
+	if not root then return end
+	local root0 = root.CFrame
+	local first = ev.mount.cf
+	local path = { { 0, first } }
+	ev.path = path
+	task.spawn(function()
+		local t0, last = os.clock(), first
+		while inst.Parent and part.Parent and #path < 200 do
+			if os.clock() - t0 > math.min(ev.dur or 10, 10) then break end
+			task.wait(0.05)
+			local hostCF = isAtt and (part.CFrame * host.CFrame) or part.CFrame
+			local rel = root0:ToObjectSpace(hostCF)
+			if (rel.Position - last.Position).Magnitude > 0.2 or (rel.LookVector - last.LookVector).Magnitude > 0.1 then
+				path[#path + 1] = { os.clock() - t0, rel }
+				last = rel
+			end
+		end
+		if #path < 2 then ev.path = nil end
+	end)
+end
+
 local function recordFX(kind, inst, extra, at)
 	if kind == "sfx" and tostring(inst.SoundId):find("^rbxasset://sounds/") then return end
 	if kind == "sfx" and X.blockS[inst.SoundId] then return end
@@ -25956,6 +26164,7 @@ local function recordFX(kind, inst, extra, at)
 			fxWindows.dur(inst, ev, now)
 			if kind == "obj" then fxWindows.durObj(inst, ev, now) end
 			if kind == "sfx" then fxWindows.durSfx(inst, ev, now) end
+			if kind == "vfx" or kind == "sfx" then pcall(fxWindows.durHost, inst, ev, now, mdl) end
 			local buf = fxWindows.buf
 			buf[#buf + 1] = { kind = kind, ev = ev, at = now, pos = pos, inst = inst }
 			while #buf > 800 or (buf[1] and now - buf[1].at > X.pre + 3) do table.remove(buf, 1) end
@@ -25975,6 +26184,7 @@ local function recordFX(kind, inst, extra, at)
 					X.noteBig(w, inst)
 				end
 				if kind == "sfx" then fxWindows.durSfx(inst, ev, now) end
+				if kind == "vfx" or kind == "sfx" then pcall(fxWindows.durHost, inst, ev, now, w.model) end
 				if #w.live < 600 then w.live[#w.live + 1] = { inst = inst, ev = ev } end
 			end
 		end
@@ -29061,6 +29271,214 @@ table.insert(Run.conns, RunService.Heartbeat:Connect(function(dt)
 	end
 end))
 
+-- ===== Pose recorder: records ANY movement of a rig =====
+-- Animations that are not in the game (private / not loadable ids, scripted or procedural movement, Transform or C0 tweens,
+-- a transformation's own joints) never go through an AnimationTrack, so the normal logger can't copy them.
+-- This reads the real position of every limb, frame by frame, and turns it into a normal frame-by-frame animation.
+X.pose = { on = false, n = 0, max = 120 }
+
+function X.poseNote(text)
+	out("Pose recorder: " .. text)
+	pcall(function()
+		game:GetService("StarterGui"):SetCore("SendNotification", { Title = "Pose recorder", Text = text, Duration = 4 })
+	end)
+end
+
+function X.poseStart(model)
+	if X.pose.on then return end
+	model = model or X.poseTarget or lp.Character
+	if not model or not model:FindFirstChildWhichIsA("Motor6D", true) then
+		return X.poseNote("no rig with joints found. Spawn your character first.")
+	end
+	local root = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart")
+	X.pose.n += 1
+	local S = {
+		model = model, root = root, origin = root and root.CFrame, motors = {}, times = {}, rootS = {},
+		t0 = os.clock(), id = "rec_" .. os.time() .. "_" .. X.pose.n,
+	}
+	X.pose.S, X.pose.on = S, true
+	local I = CFrame.new()
+
+	local function scan()
+		for _, m in ipairs(model:GetDescendants()) do
+			if m:IsA("Motor6D") and not S.motors[m] and m.Part0 and m.Part1 then
+				local d = { name = m.Name, p0 = m.Part0.Name, p1 = m.Part1.Name, c0 = m.C0, c1 = m.C1, samples = {} }
+				-- joints that show up mid-recording are held at rest until then
+				for i, t in ipairs(S.times) do d.samples[i] = { t, I } end
+				S.motors[m] = d
+			end
+		end
+	end
+	scan()
+
+	-- effects (VFX / sounds / objects / camera) seen while recording are kept with this animation
+	pcall(function()
+		local hum = model:FindFirstChildOfClass("Humanoid")
+		openFXWindow(S.id, hum or root, { Length = 15, TimePosition = 0, Looped = false })
+		local w = fxWindows[#fxWindows]
+		if w and w.id == S.id then
+			w.finish = math.huge
+			S.fxw = w
+		end
+	end)
+
+	S.conn = RunService.Heartbeat:Connect(function()
+		local now = os.clock() - S.t0
+		if now > X.pose.max then return X.poseStop() end
+		if now - (S.lastScan or -1) > 0.25 then
+			S.lastScan = now
+			scan()
+		end
+		local idx = #S.times + 1
+		S.times[idx] = now
+		for m, d in pairs(S.motors) do
+			local p0, p1 = m.Part0, m.Part1
+			local cf = d.last or I
+			if p0 and p1 and m.Parent then
+				-- what the Transform would have to be to put the limb where it really is (works for Transform, C0 and CFrame driven movement)
+				cf = d.c0:Inverse() * (p0.CFrame:Inverse() * p1.CFrame) * d.c1
+				d.last = cf
+			end
+			d.samples[idx] = { now, cf }
+		end
+		if S.root and S.root.Parent and S.origin then
+			S.rootS[#S.rootS + 1] = { now, S.origin:ToObjectSpace(S.root.CFrame) }
+		end
+	end)
+	X.poseNote("RECORDING " .. model.Name .. " - do the move, then press Record Pose again to stop (max " .. X.pose.max .. "s).")
+end
+
+function X.poseStop()
+	local S = X.pose.S
+	if not (X.pose.on and S) then return end
+	X.pose.on = false
+	if S.conn then S.conn:Disconnect() end
+	if S.fxw then S.fxw.finish = os.clock() + 0.3 end
+	if #S.times < 5 then return X.poseNote("nothing recorded (too short).") end
+	X.prompt("Name this animation", "Recorded animation", function(name)
+		local ok, err = pcall(X.poseFinish, S, name)
+		if not ok then X.poseNote("failed: " .. tostring(err)) end
+	end)
+end
+
+function X.poseToggle(model)
+	if X.pose.on then X.poseStop() else X.poseStart(model) end
+end
+
+function X.poseFinish(S, name)
+	name = (name and name ~= "") and name or "Recorded animation"
+	local t1 = S.times[1]
+	local list = {}
+	for _, d in pairs(S.motors) do
+		for _, smp in ipairs(d.samples) do smp[1] -= t1 end
+		list[#list + 1] = { motorName = d.name, part0 = d.p0, part1 = d.p1, samples = d.samples }
+	end
+	table.sort(list, function(a, b) return a.part1 < b.part1 end)
+
+	local hum = S.model:FindFirstChildOfClass("Humanoid")
+	local rig = hum and hum.RigType.Name or "Custom"
+	if not hum then
+		for _, d in ipairs(S.model:GetDescendants()) do
+			if d:IsA("Motor6D") and (d.Name == "Root" or d.Name == "RightShoulder" or d.Name == "Waist") then rig = "R15" break
+			elseif d:IsA("Motor6D") and (d.Name == "RootJoint" or d.Name == "Right Shoulder") then rig = "R6" break end
+		end
+	end
+
+	local id = S.id
+	local raw = { motors = list, looped = false, priorityName = "Action", priorityValue = Enum.AnimationPriority.Action.Value }
+	local rec = K.buildRecord(id, raw, rig)
+	rec.source = "recorded live"
+	details[id] = rec
+	animLabel[id] = name
+	X.lens[id] = rec.length
+
+	-- movement of the body while it played (dash, jump...), same format the movement logger uses
+	local rs = S.rootS
+	if #rs >= 3 then
+		local samples, lastT = {}, -1
+		for _, smp in ipairs(rs) do
+			local t = smp[1] - t1
+			if t - lastT >= 1 / 30 or #samples == 0 then
+				samples[#samples + 1] = { math.max(t, 0), smp[2] }
+				lastT = t
+			end
+		end
+		local maxH, maxUp, maxAbsY, maxRot = 0, 0, 0, 0
+		for _, smp in ipairs(samples) do
+			local pos = smp[2].Position
+			maxH = math.max(maxH, Vector3.new(pos.X, 0, pos.Z).Magnitude)
+			maxUp = math.max(maxUp, pos.Y)
+			maxAbsY = math.max(maxAbsY, math.abs(pos.Y))
+			local _, ang = smp[2]:ToAxisAngle()
+			maxRot = math.max(maxRot, math.abs(ang))
+		end
+		if #samples >= 3 and not (maxH < 0.75 and maxAbsY < 0.75 and maxRot < 0.5) then
+			X.rootRec[X.rootKey(id)] = { samples = samples, maxH = maxH, maxHoriz = maxH, maxUp = maxUp }
+		end
+	end
+
+	X.poseEntry(id, name, rec, S)
+	X.poseNote(string.format("saved \"%s\" - %.2fs, %d joints moved, %d frames. It is in the Animations tab.", name, rec.length, #rec.joints, rec.rawFrames))
+end
+
+function X.poseEntry(id, name, rec, S)
+	local function codeBtn(text, mode, w)
+		return act(text, function(btn)
+			local ok, code = pcall(K.buildAnimCode, id, mode)
+			if not ok then error(code) end
+			toClip(code, "the frame-by-frame script")
+			K.flash(btn, "Copied!")
+		end, C.sel, 1, w)
+	end
+	local actions = {
+		codeBtn("Copy", nil, 1),
+		codeBtn("Full-FX-CUTSCENE", "cut", 2.2),
+		runAct(function() K.playAnim(id) end, 1, 0.9),
+		act("VIEW FULL CODE", function() openAnimViewer(id) end, C.sel, 1, 2.2),
+		copyAct("ID", function() return id end, "the animation id", 2),
+		act("Preview", function() X.pvOpen(id, nil) end, C.green, 3),
+		act("FX Editor", function() X.edOpen(id) end, C.sel, 3),
+		act("Reset FX", function(btn) X.resetFX(id, btn) end, C.btn, 3),
+		act("Anim Editor", function() X.aeOpen(id) end, C.sel, 3),
+		{ line = 3, color = C.sel, state = function() return X.convLabel(id), false end, fn = function(btn) X.convCopy(id, btn) end },
+		{ line = 2, color = C.green, state = function() local r = X.sv.map[id] return r and "Saved (tap to remove)" or "Save", r ~= nil end,
+			fn = function(btn)
+				if X.sv.map[id] then
+					X.svToggle(id)
+					refreshAll()
+				else
+					X.saveAllBtn(id, btn)
+					task.delay(1.5, refreshAll)
+				end
+			end },
+		{ line = 2, color = C.btn, state = function() local r = X.sv.map[id] return (r and r.fav) and "Unfav" or "Fav", r ~= nil and r.fav == true end,
+			fn = function()
+				X.svFav(id, animLabel[id] or name)
+				refreshAll()
+			end },
+	}
+	local ownerName = S.model.Name
+	local detail = string.format("%s\nRecorded live | Len: %.2fs | Joints moved: %d | Frames: %d\nAnimation that is not in the game (read from the real limb positions)",
+		id, rec.length, #rec.joints, rec.rawFrames)
+	local meta = { name = name, len = rec.length, who = (S.model == lp.Character) and (ownerName .. " (you)") or ownerName, loc = S.model.Parent and S.model.Parent.Name or "?", rig = rec.rig }
+	local ent = addEntry("Anim", id, name, detail, id, actions, C.anim, meta)
+	if ent then
+		entriesById[id] = entriesById[id] or {}
+		table.insert(entriesById[id], ent)
+		refreshExtra(id)
+	end
+	refreshAll()
+end
+
+do
+	local Lg = (getgenv and getgenv() or _G).__RPP_Logger
+	if Lg then
+		Lg.recordPose = function() X.poseToggle() end
+		Lg.recordPoseOf = function(model) X.poseToggle(model) end
+	end
+end
+
+
 local function describeVFX(inst)
 	local c = inst.ClassName
 	local function col(v) return string.format("%d,%d,%d", v.R * 255, v.G * 255, v.B * 255) end
@@ -29981,6 +30399,7 @@ function X.logObj(d)
 end
 
 function X.logCam(seg)
+	if X.cut and X.cut.opt and X.cut.opt.auto then return end
 	local ev = seg.ev
 	local pts = ev.cam and #ev.cam or 0
 	if pts < 2 then return end
@@ -34100,6 +34519,142 @@ function X.saveScriptFile(code, defaultName, btn)
 	end)
 end
 
+-- ---------- download a script in other formats (viewer download button) ----------
+function X.pickList(anchor, opts, cb)
+	local gui = anchor and anchor:FindFirstAncestorWhichIsA("ScreenGui")
+	if not gui then return cb(opts[1][2]) end
+	if X.fmtPop then pcall(function() X.fmtPop:Destroy() end) X.fmtPop = nil end
+	local W, H = 270, 6 + #opts * 30
+	local f = Instance.new("Frame")
+	f.Name = "IXFormat"
+	f.BackgroundColor3 = Color3.fromRGB(36, 36, 36)
+	f.BorderSizePixel = 0
+	f.ZIndex = 900
+	f.Active = true
+	f.Size = UDim2.fromOffset(W, H)
+	local st = Instance.new("UIStroke")
+	st.Color = Color3.fromRGB(80, 80, 80)
+	st.Parent = f
+	local conn
+	local function close()
+		if conn then conn:Disconnect() conn = nil end
+		pcall(function() f:Destroy() end)
+		if X.fmtPop == f then X.fmtPop = nil end
+	end
+	for i, o in ipairs(opts) do
+		local b = K.newButton(f, o[1], i == 1 and C.btn or C.sel)
+		b.Position = UDim2.fromOffset(5, 3 + (i - 1) * 30)
+		b.Size = UDim2.fromOffset(W - 10, 26)
+		b.ZIndex = 901
+		b.MouseButton1Click:Connect(function()
+			close()
+			cb(o[2])
+		end)
+	end
+	local inset = gui.IgnoreGuiInset and Vector2.zero or game:GetService("GuiService"):GetGuiInset()
+	local ap, as = anchor.AbsolutePosition - inset, anchor.AbsoluteSize
+	local view = gui.AbsoluteSize
+	local x = math.clamp(ap.X + as.X - W, 0, math.max(0, view.X - W))
+	local y = ap.Y + as.Y + 2
+	if y + H > view.Y then y = ap.Y - H - 2 end
+	f.Position = UDim2.fromOffset(x, math.clamp(y, 0, math.max(0, view.Y - H)))
+	f.Parent = gui
+	X.fmtPop = f
+	conn = game:GetService("UserInputService").InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			local pos = Vector2.new(input.Position.X, input.Position.Y)
+			local fp, fs = f.AbsolutePosition, f.AbsoluteSize
+			if not (pos.X >= fp.X and pos.X <= fp.X + fs.X and pos.Y >= fp.Y and pos.Y <= fp.Y + fs.Y) then close() end
+		end
+	end)
+end
+
+X.XML_ROOT = '<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">\n'
+
+function X.xmlEsc(v)
+	return (tostring(v):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"):gsub('"', "&quot;"))
+end
+
+function X.xmlScriptItem(ref, name, src)
+	local safe = src:gsub("%]%]>", "]]]]><![CDATA[>")
+	return '<Item class="LocalScript" referent="' .. ref .. '"><Properties><string name="Name">' .. X.xmlEsc(name)
+		.. '</string><bool name="Disabled">false</bool><ProtectedString name="Source"><![CDATA[' .. safe
+		.. ']]></ProtectedString></Properties></Item>\n'
+end
+
+-- the Items inside a saved .rbxmx (without its header), so they can be placed in a bigger file
+function X.xmlInner(xml)
+	local inner = xml:match("<roblox[^>]*>(.*)</roblox>") or xml
+	inner = inner:gsub("<Meta[^>]*/>", ""):gsub("<Meta[^>]*>.-</Meta>", ""):gsub("<External>.-</External>", "")
+	return inner
+end
+
+function X.xmlPlace(scriptXml, extraXml)
+	local parts = {
+		X.XML_ROOT,
+		'<Item class="StarterPlayer" referent="XIPL"><Properties><string name="Name">StarterPlayer</string></Properties>',
+		'<Item class="StarterPlayerScripts" referent="XIPS"><Properties><string name="Name">StarterPlayerScripts</string></Properties>',
+		scriptXml,
+		'</Item></Item>\n',
+	}
+	if extraXml and extraXml ~= "" then
+		parts[#parts + 1] = '<Item class="ReplicatedStorage" referent="XIRS"><Properties><string name="Name">ReplicatedStorage</string></Properties>'
+			.. extraXml .. '</Item>\n'
+	end
+	parts[#parts + 1] = "</roblox>"
+	return table.concat(parts)
+end
+
+function X.codeDownload(code, defaultName, btn, animId)
+	if not writefile then return X.saveScriptFile(code, defaultName, btn) end
+	local isAnim = type(animId) == "string" and (details[animId] ~= nil or animLabel[animId] ~= nil)
+	local opts = {
+		{ "Script (.lua)", "lua" },
+		{ "Text (.txt)", "txt" },
+		{ "Studio model with the script (.rbxmx)", "rbxmx" },
+		{ "Studio place with the script (.rbxlx)", "rbxlx" },
+	}
+	if isAnim then
+		opts[#opts + 1] = { "Animation only - KeyframeSequence (.rbxmx)", "anim" }
+		opts[#opts + 1] = { "Place: animation + script (.rbxlx)", "animplace" }
+	end
+	X.pickList(btn, opts, function(fmt)
+		X.prompt("Name for the file", defaultName or "Script", function(text)
+			local nm = tostring(text or ""):gsub("[^%w%-_ %.]", ""):gsub("^%s+", ""):gsub("%s+$", "")
+			nm = nm:gsub("%.lua$", ""):gsub("%.txt$", ""):gsub("%.rbxmx?$", ""):gsub("%.rbxlx?$", "")
+			if nm == "" then nm = defaultName or "Script" end
+			local function put(data, ext, suffix)
+				local dir = "RecorderPP_Scripts"
+				pcall(function() if makefolder and not (isfolder and isfolder(dir)) then makefolder(dir) end end)
+				local path = X.uniquePath(dir .. "/" .. nm .. (suffix or ""), "." .. ext)
+				local ok, err = pcall(writefile, path, data)
+				out(ok and ("Saved " .. path .. " (in your executor's workspace folder)") or ("Save failed: " .. tostring(err)))
+				if btn and btn.Parent then K.flash(btn, ok and "Saved!" or "Fail") end
+			end
+			if fmt == "lua" then return put(code, "lua") end
+			if fmt == "txt" then return put(code, "txt") end
+			if fmt == "rbxmx" then
+				return put(X.XML_ROOT .. X.xmlScriptItem("XISC", nm, code) .. "</roblox>", "rbxmx")
+			end
+			if fmt == "rbxlx" then
+				return put(X.xmlPlace(X.xmlScriptItem("XISC", nm, code)), "rbxlx")
+			end
+			if btn and btn.Parent then btn.Text = "Working..." end
+			requestRbxmx(animId, function(ok, xml)
+				if btn and btn.Parent then task.delay(1, function() if btn.Parent then btn.Text = "" end end) end
+				if not ok then
+					out("Animation file failed: " .. tostring(xml))
+					if btn and btn.Parent then K.flash(btn, "Fail") end
+					return
+				end
+				if fmt == "anim" then return put(xml, "rbxmx", "_animation") end
+				put(X.xmlPlace(X.xmlScriptItem("XISC", nm, code), X.xmlInner(xml)), "rbxlx", "_place")
+			end)
+		end)
+	end)
+end
+
+
 -- ---------- edit a saved animation in the Anim Editor ----------
 function X.svEditAnim(id, btn)
 	local src = X.eds.items[id] or X.kept[id]
@@ -35652,6 +36207,900 @@ do
 	end
 	pcall(X.cmbRender)
 end
+
+-- ---------- Cutscene tab: records the camera RIG, replays it by moving YOUR camera with CFrame ----------
+-- Flow: the game takes your camera (or you press Record) -> the recorder finds the rig the camera is attached to
+-- (a part that keeps the same offset to the camera) -> every frame it stores camera CFrame + FOV + rig pose ->
+-- Play puts your camera on Scriptable and sets camera.CFrame each frame, optionally with a clone of the rig.
+;(function()
+	local CT = { list = {}, n = 0, opt = {}, BR = "InstanceX_CutRec", BP = "InstanceX_CutPlay" }
+	X.cut = CT
+	local o = CT.opt
+	local L0 = type(X.cutLoad) == "table" and X.cutLoad or {}
+	o.auto = L0.auto ~= false
+	o.rig = L0.rig ~= false
+	o.fps = L0.fps == 30 and 30 or 60
+	o.space = L0.space == "me" and "me" or "world"
+	o.speed = tonumber(L0.speed) or 1
+	o.showRig = L0.showRig ~= false
+	o.loop = L0.loop == true
+	o.maxLen = 120
+	CT.SPEEDS = { 0.25, 0.5, 1, 1.5, 2 }
+	if not table.find(CT.SPEEDS, o.speed) then o.speed = 1 end
+	CT.PAT = { "camera", "cutscene", "cinematic", "camrig", "%f[%a]cam%f[%A]", "%f[%a]cam%d", "dolly", "crane" }
+
+	function CT.saveOpts()
+		return { auto = o.auto, rig = o.rig, fps = o.fps, space = o.space, speed = o.speed, showRig = o.showRig, loop = o.loop }
+	end
+
+	-- ===== small helpers =====
+	function CT.fmt(t)
+		t = math.max(t or 0, 0)
+		return string.format("%d:%04.1f", math.floor(t / 60), t % 60)
+	end
+
+	function CT.nameHit(s)
+		s = tostring(s):lower()
+		for _, p in ipairs(CT.PAT) do
+			if s:find(p) then return true end
+		end
+		return false
+	end
+
+	function CT.num(v, d)
+		local s = string.format("%." .. d .. "f", v)
+		if s:find(".", 1, true) then
+			s = s:gsub("0+$", ""):gsub("%.$", "")
+		end
+		if s == "-0" or s == "" then s = "0" end
+		return s
+	end
+
+	function CT.cfStr(cf)
+		local c = { cf:GetComponents() }
+		for k = 1, 12 do c[k] = CT.num(c[k], k <= 3 and 3 or 5) end
+		return "CFrame.new(" .. table.concat(c, ", ") .. ")"
+	end
+
+	function CT.modelOf(p)
+		local m = p:FindFirstAncestorOfClass("Model")
+		if not m then return nil end
+		local ok, n = pcall(function() return #m:GetDescendants() end)
+		if ok and n <= 400 then return m end
+		return nil
+	end
+
+	function CT.idxPath(root, p)
+		local t, cur = {}, p
+		while cur and cur ~= root do
+			local par = cur.Parent
+			if not par then return nil end
+			local i = table.find(par:GetChildren(), cur)
+			if not i then return nil end
+			table.insert(t, 1, i)
+			cur = par
+		end
+		return t
+	end
+
+	function CT.followPath(root, t)
+		local cur = root
+		for _, i in ipairs(t) do
+			if not cur then return nil end
+			cur = cur:GetChildren()[i]
+		end
+		return cur
+	end
+
+	function CT.snapshot(root)
+		local n = 0
+		pcall(function() n = #root:GetDescendants() end)
+		if n > 400 then return nil end
+		local arch = root.Archivable
+		pcall(function() root.Archivable = true end)
+		local ok, c = pcall(function() return root:Clone() end)
+		pcall(function() root.Archivable = arch end)
+		if not ok or not c then return nil end
+		local function fix(d)
+			if d:IsA("LuaSourceContainer") or d:IsA("Sound") or d:IsA("Humanoid") then
+				pcall(function() d:Destroy() end)
+			elseif d:IsA("BasePart") then
+				d.Anchored = true
+				d.CanCollide = false
+				d.CanQuery = false
+				d.CanTouch = false
+			end
+		end
+		for _, d in ipairs(c:GetDescendants()) do pcall(fix, d) end
+		pcall(fix, c)
+		return c
+	end
+
+	-- ===== rig detection =====
+	-- candidates: the camera subject, parts next to the camera, parts named like a camera.
+	-- the winner is the candidate whose offset to the camera stays the same while it moves = the camera rig.
+	function CT.gather(r, cam)
+		local seen, n = {}, 0
+		local ch = lp.Character
+		local function add(p, why)
+			if n >= 60 or not p or seen[p] or not p:IsA("BasePart") then return end
+			if ch and p:IsDescendantOf(ch) then return end
+			if p:IsDescendantOf(cam) or p:GetAttribute("_Replay") or p:GetAttribute("_LoggerClone") then return end
+			seen[p] = true
+			n += 1
+			r.cands[#r.cands + 1] = {
+				part = p, why = why, err = 0, moved = 0, p0 = p.Position,
+				nm = CT.nameHit(p.Name) or (p.Parent ~= nil and CT.nameHit(p.Parent.Name)),
+			}
+		end
+		local sj = cam.CameraSubject
+		if typeof(sj) == "Instance" then
+			if sj:IsA("BasePart") then
+				add(sj, "subject")
+			elseif sj:IsA("Humanoid") and sj.Parent then
+				local m = sj.Parent
+				add(m:FindFirstChild("HumanoidRootPart") or m:FindFirstChild("Head") or (m:IsA("Model") and m.PrimaryPart), "subject")
+			end
+		end
+		pcall(function()
+			for _, p in ipairs(workspace:GetPartBoundsInRadius(cam.CFrame.Position, 10)) do add(p, "near") end
+		end)
+		local cnt = 0
+		for _, d in ipairs(workspace:GetDescendants()) do
+			cnt += 1
+			if cnt % 4000 == 0 then
+				task.wait()
+				if CT.rec ~= r or r.rigDone then return end
+			end
+			if d:IsA("BasePart") then
+				if CT.nameHit(d.Name) then add(d, "name") end
+			elseif d:IsA("Model") and CT.nameHit(d.Name) then
+				add(d.PrimaryPart or d:FindFirstChildWhichIsA("BasePart"), "name")
+			end
+		end
+		r.gathered = true
+	end
+
+	function CT.detect(r, cam, now, f)
+		r.dframes += 1
+		local cf = cam.CFrame
+		for _, c in ipairs(r.cands) do
+			local p = c.part
+			if p.Parent then
+				local off = p.CFrame:ToObjectSpace(cf)
+				if not c.o0 then c.o0 = off end
+				local e = (off.Position - c.o0.Position).Magnitude + (1 - math.clamp(off.LookVector:Dot(c.o0.LookVector), -1, 1)) * 6
+				if e > c.err then c.err = e end
+				local mv = (p.Position - c.p0).Magnitude
+				if mv > c.moved then c.moved = mv end
+			else
+				c.dead = true
+			end
+		end
+		r.camMoved = math.max(r.camMoved, (cf.Position - r.cam0.Position).Magnitude)
+		if not ((r.gathered and r.dframes >= 14) or now - r.t0 > 1.5) then return end
+		local best, bs = nil, -1e9
+		for _, c in ipairs(r.cands) do
+			if not c.dead and c.o0 and c.err < 0.2 and ((r.camMoved > 0.2 and c.moved > 0.2) or c.nm or c.why == "subject") then
+				local sc = 0
+				if c.moved > 0.2 and r.camMoved > 0.2 then sc += 10 + math.min(c.moved, 30) * 0.2 end
+				if c.why == "subject" then sc += 4 end
+				if c.nm then sc += 3 end
+				sc -= c.err * 5
+				if sc > bs then best, bs = c, sc end
+			end
+		end
+		CT.setRig(r, best, f)
+		r.cands = nil
+	end
+
+	function CT.setRig(r, c, f)
+		r.rigDone = true
+		if not c then return end
+		local p = c.part
+		local m = CT.modelOf(p)
+		local rg = { part = p, model = m, off = c.o0, why = c.why, anims = {}, name = (m and m ~= p and (m.Name .. "/") or "") .. p.Name }
+		pcall(function() rg.path = p:GetFullName() end)
+		pcall(function() rg.class = p.ClassName end)
+		r.rig = rg
+		if o.rig then
+			local root, list = p, { p }
+			if m then
+				list = {}
+				for _, d in ipairs(m:GetDescendants()) do
+					if d:IsA("BasePart") then list[#list + 1] = d end
+				end
+				if #list > 40 or #list == 0 then list = { p } else root = m end
+			end
+			rg.parts, rg.rel, rg.paths = list, {}, {}
+			local pcf = p.CFrame
+			for j, q in ipairs(list) do
+				rg.rel[j] = pcf:ToObjectSpace(q.CFrame)
+				rg.paths[j] = CT.idxPath(root, q) or false
+			end
+			rg.tmpl = CT.snapshot(root)
+			CT.hookAnims(r)
+			-- frames before the rig was found: rebuild the rig pose from the camera and its fixed offset
+			local inv = rg.off:Inverse()
+			for _, fr in ipairs(r.frames) do
+				if fr ~= f then
+					fr.rig = fr.cf * inv
+					local pose = {}
+					for j = 1, #list do pose[j] = fr.rig * rg.rel[j] end
+					fr.pose = pose
+				end
+			end
+			CT.pose(r, f)
+		end
+	end
+
+	function CT.pose(r, f)
+		local rg = r.rig
+		if not (rg and rg.part) then return end
+		local p = rg.part
+		if p.Parent then
+			f.rig = p.CFrame
+		else
+			f.rig = rg.lastRig or (f.cf * rg.off:Inverse())
+		end
+		rg.lastRig = f.rig
+		local ps = rg.parts
+		if ps then
+			local pose = table.create(#ps)
+			for j = 1, #ps do
+				local q = ps[j]
+				pose[j] = q.Parent and q.CFrame or (rg.lastPose and rg.lastPose[j]) or f.rig
+			end
+			f.pose = pose
+			rg.lastPose = pose
+		end
+	end
+
+	function CT.hookAnims(r)
+		local rg = r.rig
+		local root = rg.model
+		if not root then return end
+		rg.conns = {}
+		local function logTr(tr, pre)
+			if CT.rec ~= r then return end
+			local id, tp, sp, lo, len, nm = "", 0, 1, false, 0, ""
+			pcall(function()
+				id = tr.Animation and tr.Animation.AnimationId or ""
+				tp, sp, lo, len, nm = tr.TimePosition, tr.Speed, tr.Looped, tr.Length, tostring(tr.Name)
+			end)
+			local t = os.clock() - r.t0
+			if pre then t = math.max(t - tp / math.max(math.abs(sp), 0.05), 0) end
+			rg.anims[#rg.anims + 1] = { t = t, id = id, name = nm, speed = sp, looped = lo, len = len }
+		end
+		local function hook(a)
+			pcall(function()
+				for _, tr in ipairs(a:GetPlayingAnimationTracks()) do logTr(tr, true) end
+				table.insert(rg.conns, a.AnimationPlayed:Connect(function(tr) logTr(tr, false) end))
+			end)
+		end
+		for _, d in ipairs(root:GetDescendants()) do
+			if d:IsA("Animator") then hook(d) end
+		end
+	end
+
+	-- ===== recording =====
+	function CT.start(auto)
+		if CT.rec then return end
+		if CT.play then CT.stopPlay() end
+		local cam = workspace.CurrentCamera
+		if not cam then return end
+		local ch = lp.Character
+		local root = ch and ch:FindFirstChild("HumanoidRootPart")
+		local r = {
+			auto = auto, t0 = os.clock(), last = -1, frames = {}, cands = {}, dframes = 0, camMoved = 0,
+			cam0 = cam.CFrame, fov0 = cam.FieldOfView, root0 = root and root.CFrame or nil, wall = os.time(),
+		}
+		CT.rec = r
+		if o.rig then
+			task.spawn(CT.gather, r, cam)
+		else
+			r.rigDone, r.gathered = true, true
+		end
+		CT.render()
+	end
+
+	function CT.stop(manual)
+		local r = CT.rec
+		if not r then return end
+		CT.rec = nil
+		local rg = r.rig
+		if rg and rg.conns then
+			for _, c in ipairs(rg.conns) do pcall(function() c:Disconnect() end) end
+			rg.conns = nil
+		end
+		-- auto sessions end when the camera is given back: drop the idle tail
+		if r.auto and r.idle then
+			local cutT = r.idle - r.t0
+			while #r.frames > 2 and r.frames[#r.frames].t > cutT do table.remove(r.frames) end
+		end
+		local fr = r.frames
+		local n = #fr
+		local dur = n > 0 and fr[n].t or 0
+		local dist = 0
+		for i = 2, n do dist += (fr[i].cf.Position - fr[i - 1].cf.Position).Magnitude end
+		local fovD = 0
+		for i = 1, n do fovD = math.max(fovD, math.abs(fr[i].fov - r.fov0)) end
+		local keep = n >= 3 and dur >= 0.25
+		if keep and r.auto then keep = dist > 1.5 or fovD > 3 or rg ~= nil end
+		if rg then
+			rg.part, rg.model, rg.parts, rg.lastPose, rg.lastRig = nil, nil, nil, nil, nil
+		end
+		if not keep then
+			if rg and rg.tmpl then pcall(function() rg.tmpl:Destroy() end) end
+			if manual then out("Cutscene: nothing saved (too short or the camera did not move).") end
+			return CT.render()
+		end
+		CT.n += 1
+		local s = {
+			id = CT.n, name = "Cutscene " .. CT.n, auto = r.auto, frames = fr, dur = dur, dist = dist,
+			rig = rg, root0 = r.root0, wall = r.wall, fov0 = r.fov0,
+		}
+		table.insert(CT.list, 1, s)
+		while #CT.list > 30 do CT.drop(CT.list[#CT.list]) end
+		out(string.format("Cutscene recorded: %s, %s, %d frames%s", s.name, CT.fmt(dur), n, rg and (", rig " .. rg.name) or ", no rig found"))
+		CT.render()
+	end
+
+	function CT.drop(s)
+		local at = table.find(CT.list, s)
+		if at then table.remove(CT.list, at) end
+		if s.rig and s.rig.tmpl then pcall(function() s.rig.tmpl:Destroy() end) end
+	end
+
+	function CT.step()
+		if not Run.alive then return end
+		local cam = workspace.CurrentCamera
+		if not cam or workspace:GetAttribute("_ReplayCam") then return end
+		local now = os.clock()
+		local r = CT.rec
+		local active = false
+		if o.auto or (r and r.auto) then active = X.camActive(cam) end
+		if not r then
+			if not (o.auto and active) then
+				CT.pend, CT.block = nil, false
+				return
+			end
+			if CT.block then return end
+			CT.pend = CT.pend or now
+			if now - CT.pend < 0.12 then return end
+			CT.pend = nil
+			CT.start(true)
+			r = CT.rec
+			if not r then return end
+		end
+		if r.auto then
+			if active then
+				r.idle = nil
+			else
+				r.idle = r.idle or now
+				if now - r.idle >= 0.5 then return CT.stop(false) end
+			end
+		end
+		local t = now - r.t0
+		if t > o.maxLen then
+			if r.auto then CT.block = true end
+			return CT.stop(false)
+		end
+		if t - r.last < 1 / o.fps - 0.003 then return end
+		r.last = t
+		local f = { t = t, cf = cam.CFrame, fov = cam.FieldOfView }
+		r.frames[#r.frames + 1] = f
+		if not r.rigDone then
+			CT.detect(r, cam, now, f)
+		elseif r.rig then
+			CT.pose(r, f)
+		end
+		if now - (CT.uiT or 0) > 0.15 then
+			CT.uiT = now
+			CT.live()
+		end
+	end
+
+	-- ===== playback: camera.CFrame is set every frame =====
+	function CT.spawnRig(s, base)
+		local rg = s.rig
+		if not (o.showRig and rg and rg.tmpl and rg.paths) then return nil end
+		local ok, c = pcall(function() return rg.tmpl:Clone() end)
+		if not ok or not c then return nil end
+		local map = {}
+		for j, path in ipairs(rg.paths) do
+			if type(path) == "table" then
+				local p = CT.followPath(c, path)
+				if p and p:IsA("BasePart") then map[j] = p end
+			end
+		end
+		c:SetAttribute("_Replay", true)
+		c:SetAttribute("_LoggerClone", true)
+		for _, d in ipairs(c:GetDescendants()) do
+			pcall(function()
+				d:SetAttribute("_Replay", true)
+				d:SetAttribute("_LoggerClone", true)
+			end)
+		end
+		local f1 = s.frames[1]
+		if f1 and f1.pose then
+			for j, p in pairs(map) do
+				if f1.pose[j] then p.CFrame = base * f1.pose[j] end
+			end
+		end
+		c.Parent = workspace
+		return { model = c, map = map }
+	end
+
+	function CT.playSession(s)
+		if CT.rec then CT.stop(true) end
+		CT.stopPlay()
+		local cam = workspace.CurrentCamera
+		if not cam or #s.frames < 2 then return end
+		local base = CFrame.identity
+		if o.space == "me" and s.root0 then
+			local ch = lp.Character
+			local root = ch and ch:FindFirstChild("HumanoidRootPart")
+			if root then base = root.CFrame * s.root0:Inverse() end
+		end
+		local P = { s = s, base = base, t0 = os.clock(), i = 1, oldType = cam.CameraType, oldFov = cam.FieldOfView }
+		CT.play = P
+		pcall(function() workspace:SetAttribute("_ReplayCam", true) end)
+		P.rig = CT.spawnRig(s, base)
+		pcall(function() RunService:UnbindFromRenderStep(CT.BP) end)
+		RunService:BindToRenderStep(CT.BP, Enum.RenderPriority.Last.Value, CT.playStep)
+		CT.render()
+	end
+
+	function CT.playStep()
+		local P = CT.play
+		if not P then return end
+		local cam = workspace.CurrentCamera
+		if not (Run.alive and cam) then return CT.stopPlay() end
+		local s, fr = P.s, P.s.frames
+		local t = (os.clock() - P.t0) * o.speed
+		if t >= s.dur then
+			if o.loop then
+				P.t0, P.i, t = os.clock(), 1, 0
+			else
+				return CT.stopPlay()
+			end
+		end
+		local n = #fr
+		while P.i < n - 1 and fr[P.i + 1].t <= t do P.i += 1 end
+		local a, b = fr[P.i], fr[P.i + 1]
+		local k = math.clamp((t - a.t) / math.max(b.t - a.t, 1e-4), 0, 1)
+		cam.CameraType = Enum.CameraType.Scriptable
+		cam.CFrame = P.base * a.cf:Lerp(b.cf, k)
+		cam.FieldOfView = a.fov + (b.fov - a.fov) * k
+		local rig = P.rig
+		if rig and a.pose then
+			for j, part in pairs(rig.map) do
+				local pa = a.pose[j]
+				if pa then
+					local pb = b.pose and b.pose[j]
+					part.CFrame = P.base * (pb and pa:Lerp(pb, k) or pa)
+				end
+			end
+		end
+		local now = os.clock()
+		if now - (CT.uiT or 0) > 0.1 then
+			CT.uiT = now
+			CT.live()
+		end
+	end
+
+	function CT.stopPlay()
+		local P = CT.play
+		if not P then return end
+		CT.play = nil
+		pcall(function() RunService:UnbindFromRenderStep(CT.BP) end)
+		pcall(function() workspace:SetAttribute("_ReplayCam", nil) end)
+		local cam = workspace.CurrentCamera
+		if cam then
+			pcall(function()
+				cam.CameraType = P.oldType
+				cam.FieldOfView = P.oldFov
+			end)
+		end
+		if P.rig and P.rig.model then pcall(function() P.rig.model:Destroy() end) end
+		CT.render()
+	end
+
+	-- ===== export =====
+	function CT.pick(frames, step)
+		if step <= 0 then return frames end
+		local out2, last = {}, -1
+		for i, f in ipairs(frames) do
+			if i == 1 or i == #frames or f.t - last >= step - 0.001 then
+				last = f.t
+				out2[#out2 + 1] = f
+			end
+		end
+		return out2
+	end
+
+	CT.PLAYER = [==[
+local BIND = "CutscenePlay"
+if getgenv and getgenv().__CutsceneStop then pcall(getgenv().__CutsceneStop) end
+
+local frames = {}
+for i, r in ipairs(DATA) do
+	frames[i] = { t = r[1], cf = CFrame.new(r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12], r[13]), fov = r[14] }
+end
+
+local base = CFrame.identity
+if SPACE == "me" then
+	local ch = Players.LocalPlayer.Character
+	local root = ch and ch:FindFirstChild("HumanoidRootPart")
+	if root then base = root.CFrame * ROOT0:Inverse() end
+end
+
+local oldType, oldFov = cam.CameraType, cam.FieldOfView
+local dur = frames[#frames].t
+local t0, i, done = os.clock(), 1, false
+
+local function stop()
+	if done then return end
+	done = true
+	pcall(function() RunService:UnbindFromRenderStep(BIND) end)
+	cam.CameraType = oldType
+	cam.FieldOfView = oldFov
+end
+if getgenv then getgenv().__CutsceneStop = stop end
+
+RunService:BindToRenderStep(BIND, Enum.RenderPriority.Last.Value, function()
+	local t = (os.clock() - t0) * SPEED
+	if t >= dur then return stop() end
+	while i < #frames - 1 and frames[i + 1].t <= t do i += 1 end
+	local a, b = frames[i], frames[i + 1]
+	local k = math.clamp((t - a.t) / math.max(b.t - a.t, 1e-4), 0, 1)
+	cam.CameraType = Enum.CameraType.Scriptable
+	cam.CFrame = base * a.cf:Lerp(b.cf, k)
+	cam.FieldOfView = a.fov + (b.fov - a.fov) * k
+end)
+]==]
+
+	function CT.script(s)
+		local L = {}
+		local function add(x) L[#L + 1] = x end
+		local rg = s.rig
+		local frames = CT.pick(s.frames, s.dur > 20 and 1 / 30 or 0)
+		add("-- Cutscene camera: " .. s.name)
+		add(string.format("-- %s, %d frames. The camera is moved with CFrame every frame (Scriptable), then given back.", CT.fmt(s.dur), #frames))
+		if rg then
+			add("-- Camera rig: " .. tostring(rg.path or rg.name) .. " (" .. tostring(rg.class or "BasePart") .. ")")
+			for i, a in ipairs(rg.anims) do
+				if i > 12 then
+					add(string.format("--   ... %d more rig animations", #rg.anims - 12))
+					break
+				end
+				add(string.format("--   rig animation @%.2fs  %s  %s", a.t, a.id, a.name))
+			end
+		else
+			add("-- Camera rig: none found (camera path only)")
+		end
+		add("local RunService = game:GetService(\"RunService\")")
+		add("local Players = game:GetService(\"Players\")")
+		add("local cam = workspace.CurrentCamera")
+		add("")
+		add(string.format("local SPACE = %q -- \"world\" = exact map position, \"me\" = relative to where you stand when it starts", o.space))
+		add("local SPEED = " .. tostring(o.speed))
+		add("local ROOT0 = " .. (s.root0 and CT.cfStr(s.root0) or "CFrame.new()"))
+		add("-- { time, x, y, z, r00..r22 (CFrame), fov }")
+		add("local DATA = {")
+		for _, f in ipairs(frames) do
+			local c = { f.cf:GetComponents() }
+			local row = { CT.num(f.t, 3) }
+			for k = 1, 12 do row[#row + 1] = CT.num(c[k], k <= 3 and 3 or 5) end
+			row[#row + 1] = CT.num(f.fov, 2)
+			add("\t{" .. table.concat(row, ",") .. "},")
+		end
+		add("}")
+		add("")
+		add(CT.PLAYER)
+		return table.concat(L, "\n")
+	end
+
+	function CT.info(s)
+		local L = {}
+		local function add(x) L[#L + 1] = x end
+		add("Cutscene: " .. s.name)
+		add(string.format("Length %s | %d frames | %s | travel %.0f studs", CT.fmt(s.dur), #s.frames, s.auto and "auto-detected" or "recorded by hand", s.dist or 0))
+		local rg = s.rig
+		if not rg then
+			add("")
+			add("No camera rig was found. Only the camera path is stored.")
+			return table.concat(L, "\n")
+		end
+		add("")
+		add("CAMERA RIG")
+		add("  name:   " .. rg.name)
+		add("  path:   " .. tostring(rg.path))
+		add("  class:  " .. tostring(rg.class))
+		add("  found:  " .. (rg.why == "subject" and "the camera was attached to it (CameraSubject)" or rg.why == "near" and "it sits next to the camera and moves with it" or "its name looks like a camera and it moves with the camera"))
+		add("  camera offset from the rig part: " .. CT.cfStr(rg.off))
+		add("  parts recorded: " .. tostring(rg.paths and #rg.paths or 0) .. (rg.tmpl and " (clone saved for replay)" or " (no clone saved)"))
+		add("")
+		add("RIG ANIMATIONS (" .. #rg.anims .. ")")
+		if #rg.anims == 0 then add("  none seen on the rig") end
+		for _, a in ipairs(rg.anims) do
+			add(string.format("  @%.2fs  %s  %s  speed %.2f%s", a.t, a.id, a.name, a.speed, a.looped and "  looped" or ""))
+		end
+		return table.concat(L, "\n")
+	end
+
+	function CT.legacy(s)
+		local base = s.root0 or CFrame.new()
+		local fr = s.frames
+		local step = math.max(math.ceil(#fr / 2600), 1)
+		local pts = {}
+		for i = 1, #fr, step do
+			pts[#pts + 1] = { fr[i].t, base:ToObjectSpace(fr[i].cf), fr[i].fov }
+		end
+		return { kind = "cam", name = "Cutscene camera", t = 0, props = {}, cam = pts, dur = s.dur, segId = s.id }
+	end
+
+	function CT.download(s, btn)
+		if not writefile then
+			out("This executor cannot write files.")
+			return K.flash(btn, "No file")
+		end
+		pcall(function() if makefolder and isfolder and not isfolder("InstanceX") then makefolder("InstanceX") end end)
+		local nm = tostring(s.name):gsub("[^%w%-_]", "_")
+		local file = "InstanceX/Cutscene_" .. nm .. "_" .. os.date("%H-%M-%S") .. ".lua"
+		local ok, err = pcall(writefile, file, Clip.stamp(CT.script(s)))
+		if ok then
+			out("Saved the cutscene to workspace/" .. file)
+			K.flash(btn, "Saved")
+		else
+			out("Could not save: " .. tostring(err))
+			K.flash(btn, "Fail")
+		end
+	end
+
+	-- ===== UI =====
+	function CT.build()
+		local ui = CT.ui
+		if ui and ui.status and ui.status.Parent then return true end
+		local page, sf = X.cutPage, lists.Cutscene
+		if not (page and page.Parent and sf) then return false end
+		ui = {}
+		ui.bar1 = X.mkBar(page, 2, 30)
+		ui.bar2 = X.mkBar(page, 34, 30)
+		local st = Instance.new("TextLabel")
+		st.Position = UDim2.new(0, 6, 0, 68)
+		st.Size = UDim2.new(1, -12, 0, 18)
+		st.BackgroundTransparency = 1
+		st.TextColor3 = C.text
+		st.Font = Th.font
+		st.TextSize = 13
+		st.TextXAlignment = Enum.TextXAlignment.Left
+		st.TextTruncate = Enum.TextTruncate.AtEnd
+		st.Text = ""
+		st.Parent = page
+		local track = Instance.new("Frame")
+		track.Position = UDim2.new(0, 6, 0, 88)
+		track.Size = UDim2.new(1, -12, 0, 5)
+		track.BackgroundColor3 = C.code
+		track.BorderSizePixel = 0
+		track:SetAttribute("NoCorner", true)
+		track.Parent = page
+		local prog = Instance.new("Frame")
+		prog.Size = UDim2.new(0, 0, 1, 0)
+		prog.BackgroundColor3 = C.green
+		prog.BorderSizePixel = 0
+		prog:SetAttribute("NoCorner", true)
+		prog.Parent = track
+		ui.status, ui.prog = st, prog
+		CT.ui = ui
+		return true
+	end
+
+	function CT.clearBar(bar)
+		for _, c in ipairs(bar:GetChildren()) do
+			if c:IsA("GuiObject") then c:Destroy() end
+		end
+	end
+
+	function CT.onoff(v) return v and "ON" or "OFF" end
+
+	function CT.buildBars()
+		local ui = CT.ui
+		CT.clearBar(ui.bar1)
+		CT.clearBar(ui.bar2)
+		-- row 1: recording
+		local rec = CT.rec ~= nil
+		X.mkTool(ui.bar1, rec and "Stop + save" or "Record", 100, rec and C.danger or C.green, function()
+			if CT.rec then CT.stop(true) else CT.start(false) end
+			CT.render()
+		end)
+		X.mkTool(ui.bar1, "Auto-detect: " .. CT.onoff(o.auto), 134, o.auto and C.sel or C.btn, function()
+			o.auto = not o.auto
+			CT.render()
+		end)
+		X.mkTool(ui.bar1, "Rig capture: " .. CT.onoff(o.rig), 134, o.rig and C.sel or C.btn, function()
+			o.rig = not o.rig
+			CT.render()
+		end)
+		X.mkTool(ui.bar1, "Rate: " .. o.fps .. " fps", 92, C.btn, function()
+			o.fps = o.fps == 60 and 30 or 60
+			CT.render()
+		end)
+		X.mkTool(ui.bar1, "Clear all", 80, C.danger, function()
+			CT.stopPlay()
+			for i = #CT.list, 1, -1 do CT.drop(CT.list[i]) end
+			CT.render()
+		end)
+		-- row 2: playback options
+		X.mkTool(ui.bar2, "Stop play", 84, CT.play and C.danger or C.btn, function() CT.stopPlay() end)
+		X.mkTool(ui.bar2, o.space == "me" and "Space: relative to me" or "Space: world", 152, C.btn, function()
+			o.space = o.space == "me" and "world" or "me"
+			CT.render()
+		end)
+		X.mkTool(ui.bar2, "Speed: " .. o.speed .. "x", 92, C.btn, function()
+			local at = table.find(CT.SPEEDS, o.speed) or 3
+			o.speed = CT.SPEEDS[at % #CT.SPEEDS + 1]
+			CT.render()
+		end)
+		X.mkTool(ui.bar2, "Show rig: " .. CT.onoff(o.showRig), 110, o.showRig and C.sel or C.btn, function()
+			o.showRig = not o.showRig
+			CT.render()
+		end)
+		X.mkTool(ui.bar2, "Loop: " .. CT.onoff(o.loop), 84, o.loop and C.sel or C.btn, function()
+			o.loop = not o.loop
+			CT.render()
+		end)
+	end
+
+	function CT.meta(s)
+		local fr = s.frames
+		local l2 = string.format("%s  |  %d frames (%d/s)  |  travel %.0f studs  |  FOV %.0f > %.0f",
+			CT.fmt(s.dur), #fr, s.dur > 0 and math.floor(#fr / s.dur + 0.5) or 0, s.dist or 0, fr[1].fov, fr[#fr].fov)
+		local rg = s.rig
+		local l3
+		if rg then
+			l3 = string.format("Rig: %s  |  %d part%s%s  |  %d animation%s",
+				tostring(rg.path or rg.name), rg.paths and #rg.paths or 1, (rg.paths and #rg.paths or 1) == 1 and "" or "s",
+				rg.tmpl and "" or " (no clone)", #rg.anims, #rg.anims == 1 and "" or "s")
+		else
+			l3 = "Rig: not found (camera path only)"
+		end
+		return l2, l3
+	end
+
+	function CT.buildList()
+		local sf = lists.Cutscene
+		if not (sf and sf.Parent) then return end
+		for _, c in ipairs(sf:GetChildren()) do
+			if c:IsA("GuiObject") then c:Destroy() end
+		end
+		if #CT.list == 0 then
+			local l = Instance.new("TextLabel")
+			l.Size = UDim2.new(1, -6, 0, 78)
+			l.BackgroundTransparency = 1
+			l.TextWrapped = true
+			l.Text = "No cutscenes yet. With Auto-detect ON, the recorder starts by itself when the game takes your camera and saves the cutscene when it ends. You can also press Record, do something and press Stop + save."
+			l.TextColor3 = C.sub
+			l.Font = Th.font
+			l.TextSize = 14
+			l.Parent = sf
+			return
+		end
+		for i, s in ipairs(CT.list) do
+			local playing = CT.play and CT.play.s == s
+			local row = Instance.new("Frame")
+			row.Size = UDim2.new(1, -6, 0, 104)
+			row.BackgroundColor3 = playing and C.sel or (i % 2 == 1 and C.row1 or C.row2)
+			row.BorderSizePixel = 0
+			row.LayoutOrder = i
+			row.Parent = sf
+			local l2, l3 = CT.meta(s)
+			local sub = K.hex(C.sub)
+			local lbl = Instance.new("TextLabel")
+			lbl.Position = UDim2.new(0, 8, 0, 4)
+			lbl.Size = UDim2.new(1, -16, 0, 54)
+			lbl.BackgroundTransparency = 1
+			lbl.RichText = true
+			lbl.TextXAlignment = Enum.TextXAlignment.Left
+			lbl.TextYAlignment = Enum.TextYAlignment.Top
+			lbl.TextTruncate = Enum.TextTruncate.AtEnd
+			lbl.Font = Th.font
+			lbl.TextSize = 14
+			lbl.TextColor3 = C.text
+			lbl.Text = string.format('<b>%s</b>  <font color="%s">%s%s</font>\n<font color="%s">%s</font>\n<font color="%s">%s</font>',
+				K.esc(s.name), sub, s.auto and "AUTO" or "MANUAL", playing and "  |  PLAYING" or "", sub, K.esc(l2), sub, K.esc(l3))
+			lbl.Parent = row
+			local tools = X.mkBar(row, 64, 34)
+			X.mkTool(tools, playing and "Stop" or "Play", 60, playing and C.danger or C.green, function()
+				if CT.play and CT.play.s == s then CT.stopPlay() else CT.playSession(s) end
+			end)
+			X.mkTool(tools, "Rename", 70, C.btn, function()
+				X.prompt("Rename cutscene", s.name, function(txt)
+					txt = tostring(txt or ""):sub(1, 60)
+					if txt ~= "" then s.name = txt end
+					CT.render()
+				end)
+			end)
+			X.mkTool(tools, "Copy script", 92, C.sel, function(b)
+				local ok, code = pcall(CT.script, s)
+				if ok then
+					toClip(Clip.stamp(code), "the cutscene script")
+					K.flash(b, "Copied!")
+				else
+					out("Cutscene script error: " .. tostring(code))
+					K.flash(b, "Error")
+				end
+			end)
+			X.mkTool(tools, "View code", 82, C.sel, function()
+				openViewer("Cutscene - " .. s.name, { { name = "Script", get = function(cb) cb(Clip.stamp(CT.script(s))) end } }, 1)
+			end)
+			X.mkTool(tools, "Info", 54, C.btn, function()
+				openViewer("Cutscene info - " .. s.name, { { name = "Info", get = function(cb) cb(CT.info(s)) end } }, 1)
+			end)
+			X.mkTool(tools, "Download", 84, C.green, function(b) CT.download(s, b) end)
+			X.mkTool(tools, "To library", 84, C.btn, function(b) X.libSave({ CT.legacy(s) }, s.name, b) end)
+			X.mkTool(tools, "Delete", 66, C.danger, function()
+				if CT.play and CT.play.s == s then CT.stopPlay() end
+				CT.drop(s)
+				CT.render()
+			end)
+		end
+	end
+
+	function CT.live()
+		local ui = CT.ui
+		if not (ui and ui.status and ui.status.Parent) then return end
+		local txt, frac = "", 0
+		local r, P = CT.rec, CT.play
+		if r then
+			local t = os.clock() - r.t0
+			local rg = r.rig
+			local rt = rg and ("rig: " .. rg.name) or (r.rigDone and "no rig found (camera only)" or (o.rig and "looking for the camera rig..." or "rig capture off"))
+			txt = string.format("REC %s  |  %d frames  |  %s  |  %s", CT.fmt(t), #r.frames, rt, r.auto and "auto" or "manual")
+			frac = math.clamp(t / o.maxLen, 0, 1)
+		elseif P then
+			local t = math.min((os.clock() - P.t0) * o.speed, P.s.dur)
+			txt = string.format("PLAY %s  |  %s / %s", P.s.name, CT.fmt(t), CT.fmt(P.s.dur))
+			frac = P.s.dur > 0 and t / P.s.dur or 0
+		else
+			txt = o.auto and "Idle. Auto-detect is ON: it records when the game takes your camera." or "Idle. Auto-detect is OFF: press Record to capture the camera by hand."
+		end
+		ui.status.Text = txt
+		ui.prog.Size = UDim2.new(math.clamp(frac, 0, 1), 0, 1, 0)
+		ui.prog.BackgroundColor3 = r and C.danger or C.green
+	end
+
+	function CT.render()
+		if not CT.build() then return end
+		CT.buildBars()
+		CT.buildList()
+		CT.live()
+		local tb = tabButtons.Cutscene
+		if tb then
+			tb.Text = CT.rec and "Cutscene (REC)" or (#CT.list > 0 and string.format("Cutscene (%d)", #CT.list) or "Cutscene")
+		end
+	end
+	X.cutRender = CT.render
+
+	function CT.shutdown()
+		CT.stopPlay()
+		CT.rec = nil
+		pcall(function() RunService:UnbindFromRenderStep(CT.BR) end)
+		pcall(function() RunService:UnbindFromRenderStep(CT.BP) end)
+		pcall(function() workspace:SetAttribute("_ReplayCam", nil) end)
+	end
+
+	pcall(function() RunService:UnbindFromRenderStep(CT.BR) end)
+	RunService:BindToRenderStep(CT.BR, Enum.RenderPriority.Last.Value - 1, function()
+		local ok, err = pcall(CT.step)
+		if not ok and os.clock() - (CT.errT or 0) > 5 then
+			CT.errT = os.clock()
+			warn("[Cutscene] " .. tostring(err))
+		end
+	end)
+	pcall(CT.render)
+end)()
 
 -- ---------- manual combine window (opened from the Logged animations tab) ----------
 do
@@ -40301,7 +41750,7 @@ saveSettings = function()
 			tab = lastLogTab,
 			excluded = labelsFor(excluded, animLabel),
 			blocked = labelsFor(blocked, animLabel),
-			logVariants = X.variants, strictFX = X.strict, fxAll = X.fxAll, guiSize = X.guiSize, logCutscenes = X.cutscenes, logMovement = X.logMove,
+			logVariants = X.variants, strictFX = X.strict, fxAll = X.fxAll, guiSize = X.guiSize, logCutscenes = X.cutscenes, logMovement = X.logMove, cut = X.cut and X.cut.saveOpts(),
 			autoCombineV3 = X.combo and X.combo.on, comboGap = X.combo and X.combo.gap,
 			blockedVFX = labelsFor(X.blockV, vfxLabel),
 			blockedSFX = labelsFor(X.blockS, sfxLabel),
@@ -40324,6 +41773,7 @@ end)
 
 Run.cleanup = function()
 	Run.alive = false
+	pcall(function() if X.cut then X.cut.shutdown() end end)
 		pcall(X.pvClose)
 	pcall(function() if X.vfxEd and X.vfxEd.stage then X.vfxEd.stage:Destroy() end end)
 	pcall(X.edClose)
