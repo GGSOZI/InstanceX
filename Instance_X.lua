@@ -20992,7 +20992,11 @@ local function playFX(e)
 				task.delay(e.dur or 1.5, function() pcall(function() fx.Enabled = false end) end)
 			else
 				fx.Enabled = false
-				fx:Emit(e.emit or 10)
+				task.spawn(function()
+					RunService.Heartbeat:Wait()
+					RunService.Heartbeat:Wait()
+					if fx.Parent then fx:Emit(e.emit or 10) end
+				end)
 			end
 		end
 		Debris:AddItem(holder, life)
@@ -21004,18 +21008,23 @@ for _, e in ipairs(FX) do
 	if e.kind == "sfx" then prepareSfx(e) end
 end
 
--- running this again cancels the effects still waiting from the last run
-local KEY = "fx" .. #FX .. "_" .. tostring(FX[1] and FX[1].name) .. "_" .. tostring(FX[#FX] and FX[#FX].t)
-_G.__FXRuns = _G.__FXRuns or {}
-local RUN = (_G.__FXRuns[KEY] or 0) + 1
-_G.__FXRuns[KEY] = RUN
-_G.__AnimClock = nil
+local mine = fxRoot.Parent == game:GetService("Players").LocalPlayer.Character
+if mine then _G.__AnimClock = nil end
+
+-- load particle textures first, otherwise a burst can be invisible
+local textures = {}
+for _, e in ipairs(FX) do
+	for _, kv in ipairs(e.props or {}) do
+		if kv[1] == "Texture" then textures[#textures + 1] = tostring(kv[2]) end
+	end
+end
+task.spawn(function() pcall(function() game:GetService("ContentProvider"):PreloadAsync(textures) end) end)
 
 for _, e in ipairs(FX) do
 	task.spawn(function()
 		local t0 = os.clock()
-		while _G.__FXRuns[KEY] == RUN do
-			local clock, waited = _G.__AnimClock, os.clock() - t0
+		while true do
+			local clock, waited = mine and _G.__AnimClock, os.clock() - t0
 			if e.tp and clock then
 				-- follow the animation itself, so lag or speed changes can't desync it
 				if clock >= e.tp or waited >= (e.t or 0) + 2 then break end
@@ -21024,7 +21033,6 @@ for _, e in ipairs(FX) do
 			end
 			task.wait()
 		end
-		if _G.__FXRuns[KEY] ~= RUN then return end
 		local ok, err = pcall(playFX, e)
 		if not ok then warn("[FX] skipped:", err) end
 	end)
@@ -26050,18 +26058,52 @@ local function evKey(e)
 	return string.format("%s|%s|%s|%s|%s|%d", e.kind, tostring(e.class), tostring(e.name), id, mk, math.floor(e.t * bucket + 0.5))
 end
 
+fxWindows.sig = function(e)
+	local t = {}
+	for _, p in ipairs(e.props or {}) do
+		local n = p[1]
+		if (e.kind == "vfx" and n ~= "Enabled") or n == "SoundId" or n == "PlaybackSpeed" then
+			t[#t + 1] = tostring(p[2])
+		end
+	end
+	return table.concat(t, ";")
+end
+
+-- combine two plays: for each effect keep the play that caught the most of it
+fxWindows.best = function(old, new)
+	local function group(list)
+		local g = {}
+		for _, e in ipairs(list or {}) do
+			local key = table.concat({ tostring(e.kind), tostring(e.class), tostring(e.name), tostring(e.mount and e.mount.part), fxWindows.sig(e) }, "|")
+			g[key] = g[key] or {}
+			table.insert(g[key], e)
+		end
+		return g
+	end
+	local a, b = group(old), group(new)
+	for key, list in pairs(b) do
+		if not a[key] or #list >= #a[key] then a[key] = list end
+	end
+	local out = {}
+	for _, list in pairs(a) do
+		for _, e in ipairs(list) do out[#out + 1] = e end
+	end
+	return fxWindows.merge(out)
+end
+
 fxWindows.merge = function(...)
 	local out, seen, ncam, near = {}, {}, 0, {}
 	for i = 1, select("#", ...) do
 		local list = select(i, ...)
 		for _, e in ipairs(list or {}) do
-			local k = evKey(e)
+			local sig = fxWindows.sig(e)
+			local k = evKey(e) .. sig
 			local isCam = e.kind == "cam"
 			local id = ""
 			for _, p in ipairs(e.props or {}) do
 				if p[1] == "SoundId" or p[1] == "Texture" then id = tostring(p[2]) break end
 			end
-			local base = table.concat({ tostring(e.kind), tostring(e.class), tostring(e.name), id, tostring(e.mount and e.mount.part) }, "|")
+			local base = table.concat({ tostring(e.kind), tostring(e.class), tostring(e.name), id, tostring(e.mount and e.mount.part), sig }, "|")
 			local at = e.mount and e.mount.cf and e.mount.cf.Position
 			local window = (e.emit and not e.enabled) and 0.12 or 0.35
 			local dupNear = false
@@ -26242,8 +26284,7 @@ local function finalizeFX(w)
 		if not have or #w.keys > #have then X.markers[w.id] = w.keys end
 	end
 	if #w.events == 0 then return end
-	local take = fxWindows.merge(w.events)
-	if not animFX[w.id] or #take >= #animFX[w.id] then animFX[w.id] = take end
+	animFX[w.id] = fxWindows.best(animFX[w.id], fxWindows.merge(w.events))
 	refreshExtra(w.id)
 end
 
@@ -36599,6 +36640,24 @@ end)
 		return true
 	end
 
+	-- called when a "Record Me" take is saved: build the code, save it to a file, show it
+	function X.cutDone(id, name, travel)
+		out("Record Me: " .. travel .. ". Building the code...")
+		task.delay(1.5, function() -- lets the last sounds / effects finish logging
+			local ok, code = pcall(K.buildAnimCode, id, "cut")
+			if not ok then return out("Record Me: could not build the code: " .. tostring(code)) end
+			code = "-- " .. travel .. "\n" .. code
+			local nm = tostring(name):gsub("[^%w_%-]", "_")
+			local file = "InstanceX/Character_" .. nm .. "_" .. os.date("%H-%M-%S") .. ".lua"
+			local saved = pcall(function()
+				if makefolder and not (isfolder and isfolder("InstanceX")) then makefolder("InstanceX") end
+				writefile(file, code)
+			end)
+			out(saved and ("Saved to workspace/" .. file) or "Could not save a file here; use Copy in the code window.")
+			openViewer("My recording - " .. tostring(name), { { name = "Script", get = function(cb) cb(code) end } }, 1)
+		end)
+	end
+
 	function CT.clearBar(bar)
 		for _, c in ipairs(bar:GetChildren()) do
 			if c:IsA("GuiObject") then c:Destroy() end
@@ -36613,23 +36672,36 @@ end)
 		CT.clearBar(ui.bar2)
 		-- row 1: recording
 		local rec = CT.rec ~= nil
-		X.mkTool(ui.bar1, rec and "Stop + save" or "Record", 100, rec and C.danger or C.green, function()
+		X.mkTool(ui.bar1, rec and "Stop + save" or "Record", 84, rec and C.danger or C.green, function()
 			if CT.rec then CT.stop(true) else CT.start(false) end
 			CT.render()
 		end)
-		X.mkTool(ui.bar1, "Auto-detect: " .. CT.onoff(o.auto), 134, o.auto and C.sel or C.btn, function()
+		local me = X.pose ~= nil and X.pose.on
+		X.mkTool(ui.bar1, me and "Stop + code" or "Record Me", 104, me and C.danger or C.green, function()
+			if not X.pose then return out("Record Me: the pose recorder did not load.") end
+			if X.pose.on then
+				X.poseStop()
+			else
+				X.poseForCut = true
+				X.poseStart(lp.Character)
+				if X.pose.on then X.pose.S.forCut = true end
+				X.poseForCut = nil
+			end
+			CT.render()
+		end)
+		X.mkTool(ui.bar1, "Auto-detect: " .. CT.onoff(o.auto), 112, o.auto and C.sel or C.btn, function()
 			o.auto = not o.auto
 			CT.render()
 		end)
-		X.mkTool(ui.bar1, "Rig capture: " .. CT.onoff(o.rig), 134, o.rig and C.sel or C.btn, function()
+		X.mkTool(ui.bar1, "Rig capture: " .. CT.onoff(o.rig), 112, o.rig and C.sel or C.btn, function()
 			o.rig = not o.rig
 			CT.render()
 		end)
-		X.mkTool(ui.bar1, "Rate: " .. o.fps .. " fps", 92, C.btn, function()
+		X.mkTool(ui.bar1, "Rate: " .. o.fps .. " fps", 72, C.btn, function()
 			o.fps = o.fps == 60 and 30 or 60
 			CT.render()
 		end)
-		X.mkTool(ui.bar1, "Clear all", 80, C.danger, function()
+		X.mkTool(ui.bar1, "Clear all", 66, C.danger, function()
 			CT.stopPlay()
 			for i = #CT.list, 1, -1 do CT.drop(CT.list[i]) end
 			CT.render()
@@ -43594,6 +43666,16 @@ function X.poseFinish(S, name)
 	end
 
 	X.poseEntry(id, name, rec, S)
+	if S.forCut and X.cutDone then
+		local last = S.rootS[#S.rootS]
+		local travel = "movement: no character root found"
+		if last then
+			local v = last[2].Position
+			travel = string.format("moved %.1f studs %s, %.1f %s, %.1f %s", math.abs(v.Z), v.Z <= 0 and "forward" or "backward",
+				math.abs(v.X), v.X >= 0 and "right" or "left", math.abs(v.Y), v.Y >= 0 and "up" or "down")
+		end
+		X.cutDone(id, name, travel)
+	end
 	X.poseNote(string.format("saved \"%s\" - %.2fs, %d joints moved, %d frames. It is in the Animations tab.", name, rec.length, #rec.joints, rec.rawFrames))
 end
 
