@@ -19381,6 +19381,7 @@ Main = (function()
 			end
 			run(Main.CopySrc, "Copy")
 			run(Main.RecorderSrc, "Recorder")
+			run(Main.PoseSrc, "Pose recorder")
 			run(Main.ToolSrc, "ToolCopy")
 			-- the Remote Spy is gone: switch off a copy left running by an earlier execute in this session
 			pcall(function()
@@ -20938,7 +20939,7 @@ local function playFX(e)
 				alt = publicFor(e.name, e.dur and e.dur * sfxSpeed(e) or nil)
 				if alt then PUBLIC_SFX[raw] = alt end
 			end
-			if alt then
+			if alt and os.clock() - t0 < 0.6 then
 				pcall(function()
 					s:Stop()
 					s.SoundId = alt
@@ -21003,8 +21004,27 @@ for _, e in ipairs(FX) do
 	if e.kind == "sfx" then prepareSfx(e) end
 end
 
+-- running this again cancels the effects still waiting from the last run
+local KEY = "fx" .. #FX .. "_" .. tostring(FX[1] and FX[1].name) .. "_" .. tostring(FX[#FX] and FX[#FX].t)
+_G.__FXRuns = _G.__FXRuns or {}
+local RUN = (_G.__FXRuns[KEY] or 0) + 1
+_G.__FXRuns[KEY] = RUN
+_G.__AnimClock = nil
+
 for _, e in ipairs(FX) do
-	task.delay(e.t or 0, function()
+	task.spawn(function()
+		local t0 = os.clock()
+		while _G.__FXRuns[KEY] == RUN do
+			local clock, waited = _G.__AnimClock, os.clock() - t0
+			if e.tp and clock then
+				-- follow the animation itself, so lag or speed changes can't desync it
+				if clock >= e.tp or waited >= (e.t or 0) + 2 then break end
+			elseif waited >= (e.t or 0) then
+				break
+			end
+			task.wait()
+		end
+		if _G.__FXRuns[KEY] ~= RUN then return end
 		local ok, err = pcall(playFX, e)
 		if not ok then warn("[FX] skipped:", err) end
 	end)
@@ -21044,6 +21064,7 @@ function K.evStr(ev)
 	if ev.emit then head[#head + 1] = "emit = " .. K.g(ev.emit) end
 	if ev.dur then head[#head + 1] = "dur = " .. K.g(ev.dur) end
 	if ev.pos then head[#head + 1] = "pos = true" end
+	if ev.tp and ev.t == ev.tpt then head[#head + 1] = "tp = " .. K.g(ev.tp) end
 	L[#L + 1] = "{ " .. table.concat(head, ", ") .. ","
 	if ev.mount then L[#L + 1] = "\tmount = " .. K.mountStr(ev.mount) .. "," end
 	if ev.att0 then L[#L + 1] = "\tatt0 = " .. K.mountStr(ev.att0) .. "," end
@@ -21212,6 +21233,8 @@ local function rootOffset(t)
 	return o
 end
 
+local ROOT_STOP = math.min(ROOT_END, LENGTH + 0.25)
+
 local function applyRoot(t)
 	if not (useRoot and rootPart.Parent) then return end
 	rootPart.CFrame = rootOrigin * rootOffset(t)
@@ -21222,6 +21245,7 @@ end
 local function stop()
 	if stopped then return end
 	stopped = true
+	_G.__AnimClock = nil
 	for _, c in ipairs(conns) do c:Disconnect() end
 	table.clear(conns)
 	for _, m in pairs(motors) do m.Transform = CFrame.new() end
@@ -21253,9 +21277,10 @@ table.insert(conns, RunService.Heartbeat:Connect(function(dt)
 
 	accumulated += dt * SPEED
 	elapsed += dt * SPEED
+	_G.__AnimClock = elapsed
 	if DISABLE_DEFAULT_ANIMATE then detachAnimators() end
-	if useRoot then applyRoot(math.min(elapsed, ROOT_END)) end
-	local rootDone = not useRoot or elapsed >= ROOT_END
+	if useRoot then applyRoot(math.min(elapsed, ROOT_STOP)) end
+	local rootDone = not useRoot or elapsed >= ROOT_STOP
 
 	-- advance through the captured frames
 	while frames[index] and accumulated >= frames[index].dt do
@@ -26032,16 +26057,23 @@ fxWindows.merge = function(...)
 		for _, e in ipairs(list or {}) do
 			local k = evKey(e)
 			local isCam = e.kind == "cam"
-			local base, dupNear = (k:gsub("|%-?%d+$", "")), false
-			if not isCam and not (e.emit and not e.enabled) then
-				for _, tt in ipairs(near[base] or {}) do
-					if math.abs(tt - (e.t or 0)) < 0.35 then dupNear = true break end
+			local id = ""
+			for _, p in ipairs(e.props or {}) do
+				if p[1] == "SoundId" or p[1] == "Texture" then id = tostring(p[2]) break end
+			end
+			local base = table.concat({ tostring(e.kind), tostring(e.class), tostring(e.name), id, tostring(e.mount and e.mount.part) }, "|")
+			local at = e.mount and e.mount.cf and e.mount.cf.Position
+			local window = (e.emit and not e.enabled) and 0.12 or 0.35
+			local dupNear = false
+			if not isCam then
+				for _, o in ipairs(near[base] or {}) do
+					if math.abs(o.t - (e.t or 0)) < window and (not at or not o.p or (o.p - at).Magnitude < 2) then dupNear = true break end
 				end
 			end
 			if not seen[k] and not dupNear and (isCam and ncam < 16 or (not isCam and #out - ncam < 800)) and (not isCam or K.camKeep(e)) then
 				seen[k] = true
 				near[base] = near[base] or {}
-				near[base][#near[base] + 1] = e.t or 0
+				near[base][#near[base] + 1] = { t = e.t or 0, p = at }
 				if isCam then ncam += 1 end
 				local c = table.clone(e)
 				local src = fxWindows.pend[e] or e
@@ -26063,12 +26095,12 @@ fxWindows.merge = function(...)
 end
 
 fxWindows.rawFor = function(id)
-	local old, rel, extra = animFX[id], fxWindows.related[id], {}
+	local old, rel, extra = animFX[id], fxWindows.related[id], nil
 	for _, w in ipairs(fxWindows) do
-		if w.id == id and #w.events > 0 then extra[#extra + 1] = w.events end
+		if w.id == id and #w.events > 0 and (not extra or #w.events > #extra) then extra = w.events end
 	end
-	if not old and #extra == 0 and not (rel and #rel > 0) then return nil end
-	return fxWindows.merge(old, rel, table.unpack(extra))
+	if not old and not extra and not (rel and #rel > 0) then return nil end
+	return fxWindows.merge(old or extra, rel)
 end
 
 fxWindows.liveFor = function(id)
@@ -26177,6 +26209,10 @@ local function recordFX(kind, inst, extra, at)
 			local ok, ev = pcall(build, inst, w.model, math.max(now - w.start, 0))
 			if ok and ev then
 				applyExtra(ev)
+				pcall(function()
+					local tr = w.track
+					if tr.IsPlaying and not tr.Looped then ev.tp, ev.tpt = tr.TimePosition, ev.t end
+				end)
 				table.insert(w.events, ev)
 				fxWindows.dur(inst, ev, now)
 				if kind == "obj" then
@@ -26206,7 +26242,8 @@ local function finalizeFX(w)
 		if not have or #w.keys > #have then X.markers[w.id] = w.keys end
 	end
 	if #w.events == 0 then return end
-	animFX[w.id] = fxWindows.merge(animFX[w.id], w.events)
+	local take = fxWindows.merge(w.events)
+	if not animFX[w.id] or #take >= #animFX[w.id] then animFX[w.id] = take end
 	refreshExtra(w.id)
 end
 
@@ -26219,7 +26256,7 @@ local function openFXWindow(id, animator, track)
 	local into = 0
 	pcall(function() into = math.clamp(track.TimePosition, 0, len) end)
 	local w = {
-		id = id, model = model, events = {}, keys = {},
+		id = id, model = model, track = track, events = {}, keys = {},
 		looped = track.Looped == true, cut = X.cutIds[id] == true,
 		start = now - into,
 		opened = now,
@@ -29271,213 +29308,14 @@ table.insert(Run.conns, RunService.Heartbeat:Connect(function(dt)
 	end
 end))
 
--- ===== Pose recorder: records ANY movement of a rig =====
--- Animations that are not in the game (private / not loadable ids, scripted or procedural movement, Transform or C0 tweens,
--- a transformation's own joints) never go through an AnimationTrack, so the normal logger can't copy them.
--- This reads the real position of every limb, frame by frame, and turns it into a normal frame-by-frame animation.
-X.pose = { on = false, n = 0, max = 120 }
-
-function X.poseNote(text)
-	out("Pose recorder: " .. text)
-	pcall(function()
-		game:GetService("StarterGui"):SetCore("SendNotification", { Title = "Pose recorder", Text = text, Duration = 4 })
-	end)
-end
-
-function X.poseStart(model)
-	if X.pose.on then return end
-	model = model or X.poseTarget or lp.Character
-	if not model or not model:FindFirstChildWhichIsA("Motor6D", true) then
-		return X.poseNote("no rig with joints found. Spawn your character first.")
-	end
-	local root = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart")
-	X.pose.n += 1
-	local S = {
-		model = model, root = root, origin = root and root.CFrame, motors = {}, times = {}, rootS = {},
-		t0 = os.clock(), id = "rec_" .. os.time() .. "_" .. X.pose.n,
-	}
-	X.pose.S, X.pose.on = S, true
-	local I = CFrame.new()
-
-	local function scan()
-		for _, m in ipairs(model:GetDescendants()) do
-			if m:IsA("Motor6D") and not S.motors[m] and m.Part0 and m.Part1 then
-				local d = { name = m.Name, p0 = m.Part0.Name, p1 = m.Part1.Name, c0 = m.C0, c1 = m.C1, samples = {} }
-				-- joints that show up mid-recording are held at rest until then
-				for i, t in ipairs(S.times) do d.samples[i] = { t, I } end
-				S.motors[m] = d
-			end
-		end
-	end
-	scan()
-
-	-- effects (VFX / sounds / objects / camera) seen while recording are kept with this animation
-	pcall(function()
-		local hum = model:FindFirstChildOfClass("Humanoid")
-		openFXWindow(S.id, hum or root, { Length = 15, TimePosition = 0, Looped = false })
-		local w = fxWindows[#fxWindows]
-		if w and w.id == S.id then
-			w.finish = math.huge
-			S.fxw = w
-		end
-	end)
-
-	S.conn = RunService.Heartbeat:Connect(function()
-		local now = os.clock() - S.t0
-		if now > X.pose.max then return X.poseStop() end
-		if now - (S.lastScan or -1) > 0.25 then
-			S.lastScan = now
-			scan()
-		end
-		local idx = #S.times + 1
-		S.times[idx] = now
-		for m, d in pairs(S.motors) do
-			local p0, p1 = m.Part0, m.Part1
-			local cf = d.last or I
-			if p0 and p1 and m.Parent then
-				-- what the Transform would have to be to put the limb where it really is (works for Transform, C0 and CFrame driven movement)
-				cf = d.c0:Inverse() * (p0.CFrame:Inverse() * p1.CFrame) * d.c1
-				d.last = cf
-			end
-			d.samples[idx] = { now, cf }
-		end
-		if S.root and S.root.Parent and S.origin then
-			S.rootS[#S.rootS + 1] = { now, S.origin:ToObjectSpace(S.root.CFrame) }
-		end
-	end)
-	X.poseNote("RECORDING " .. model.Name .. " - do the move, then press Record Pose again to stop (max " .. X.pose.max .. "s).")
-end
-
-function X.poseStop()
-	local S = X.pose.S
-	if not (X.pose.on and S) then return end
-	X.pose.on = false
-	if S.conn then S.conn:Disconnect() end
-	if S.fxw then S.fxw.finish = os.clock() + 0.3 end
-	if #S.times < 5 then return X.poseNote("nothing recorded (too short).") end
-	X.prompt("Name this animation", "Recorded animation", function(name)
-		local ok, err = pcall(X.poseFinish, S, name)
-		if not ok then X.poseNote("failed: " .. tostring(err)) end
-	end)
-end
-
-function X.poseToggle(model)
-	if X.pose.on then X.poseStop() else X.poseStart(model) end
-end
-
-function X.poseFinish(S, name)
-	name = (name and name ~= "") and name or "Recorded animation"
-	local t1 = S.times[1]
-	local list = {}
-	for _, d in pairs(S.motors) do
-		for _, smp in ipairs(d.samples) do smp[1] -= t1 end
-		list[#list + 1] = { motorName = d.name, part0 = d.p0, part1 = d.p1, samples = d.samples }
-	end
-	table.sort(list, function(a, b) return a.part1 < b.part1 end)
-
-	local hum = S.model:FindFirstChildOfClass("Humanoid")
-	local rig = hum and hum.RigType.Name or "Custom"
-	if not hum then
-		for _, d in ipairs(S.model:GetDescendants()) do
-			if d:IsA("Motor6D") and (d.Name == "Root" or d.Name == "RightShoulder" or d.Name == "Waist") then rig = "R15" break
-			elseif d:IsA("Motor6D") and (d.Name == "RootJoint" or d.Name == "Right Shoulder") then rig = "R6" break end
-		end
-	end
-
-	local id = S.id
-	local raw = { motors = list, looped = false, priorityName = "Action", priorityValue = Enum.AnimationPriority.Action.Value }
-	local rec = K.buildRecord(id, raw, rig)
-	rec.source = "recorded live"
-	details[id] = rec
-	animLabel[id] = name
-	X.lens[id] = rec.length
-
-	-- movement of the body while it played (dash, jump...), same format the movement logger uses
-	local rs = S.rootS
-	if #rs >= 3 then
-		local samples, lastT = {}, -1
-		for _, smp in ipairs(rs) do
-			local t = smp[1] - t1
-			if t - lastT >= 1 / 30 or #samples == 0 then
-				samples[#samples + 1] = { math.max(t, 0), smp[2] }
-				lastT = t
-			end
-		end
-		local maxH, maxUp, maxAbsY, maxRot = 0, 0, 0, 0
-		for _, smp in ipairs(samples) do
-			local pos = smp[2].Position
-			maxH = math.max(maxH, Vector3.new(pos.X, 0, pos.Z).Magnitude)
-			maxUp = math.max(maxUp, pos.Y)
-			maxAbsY = math.max(maxAbsY, math.abs(pos.Y))
-			local _, ang = smp[2]:ToAxisAngle()
-			maxRot = math.max(maxRot, math.abs(ang))
-		end
-		if #samples >= 3 and not (maxH < 0.75 and maxAbsY < 0.75 and maxRot < 0.5) then
-			X.rootRec[X.rootKey(id)] = { samples = samples, maxH = maxH, maxHoriz = maxH, maxUp = maxUp }
-		end
-	end
-
-	X.poseEntry(id, name, rec, S)
-	X.poseNote(string.format("saved \"%s\" - %.2fs, %d joints moved, %d frames. It is in the Animations tab.", name, rec.length, #rec.joints, rec.rawFrames))
-end
-
-function X.poseEntry(id, name, rec, S)
-	local function codeBtn(text, mode, w)
-		return act(text, function(btn)
-			local ok, code = pcall(K.buildAnimCode, id, mode)
-			if not ok then error(code) end
-			toClip(code, "the frame-by-frame script")
-			K.flash(btn, "Copied!")
-		end, C.sel, 1, w)
-	end
-	local actions = {
-		codeBtn("Copy", nil, 1),
-		codeBtn("Full-FX-CUTSCENE", "cut", 2.2),
-		runAct(function() K.playAnim(id) end, 1, 0.9),
-		act("VIEW FULL CODE", function() openAnimViewer(id) end, C.sel, 1, 2.2),
-		copyAct("ID", function() return id end, "the animation id", 2),
-		act("Preview", function() X.pvOpen(id, nil) end, C.green, 3),
-		act("FX Editor", function() X.edOpen(id) end, C.sel, 3),
-		act("Reset FX", function(btn) X.resetFX(id, btn) end, C.btn, 3),
-		act("Anim Editor", function() X.aeOpen(id) end, C.sel, 3),
-		{ line = 3, color = C.sel, state = function() return X.convLabel(id), false end, fn = function(btn) X.convCopy(id, btn) end },
-		{ line = 2, color = C.green, state = function() local r = X.sv.map[id] return r and "Saved (tap to remove)" or "Save", r ~= nil end,
-			fn = function(btn)
-				if X.sv.map[id] then
-					X.svToggle(id)
-					refreshAll()
-				else
-					X.saveAllBtn(id, btn)
-					task.delay(1.5, refreshAll)
-				end
-			end },
-		{ line = 2, color = C.btn, state = function() local r = X.sv.map[id] return (r and r.fav) and "Unfav" or "Fav", r ~= nil and r.fav == true end,
-			fn = function()
-				X.svFav(id, animLabel[id] or name)
-				refreshAll()
-			end },
-	}
-	local ownerName = S.model.Name
-	local detail = string.format("%s\nRecorded live | Len: %.2fs | Joints moved: %d | Frames: %d\nAnimation that is not in the game (read from the real limb positions)",
-		id, rec.length, #rec.joints, rec.rawFrames)
-	local meta = { name = name, len = rec.length, who = (S.model == lp.Character) and (ownerName .. " (you)") or ownerName, loc = S.model.Parent and S.model.Parent.Name or "?", rig = rec.rig }
-	local ent = addEntry("Anim", id, name, detail, id, actions, C.anim, meta)
-	if ent then
-		entriesById[id] = entriesById[id] or {}
-		table.insert(entriesById[id], ent)
-		refreshExtra(id)
-	end
-	refreshAll()
-end
-
-do
-	local Lg = (getgenv and getgenv() or _G).__RPP_Logger
-	if Lg then
-		Lg.recordPose = function() X.poseToggle() end
-		Lg.recordPoseOf = function(model) X.poseToggle(model) end
-	end
-end
-
+-- Bridge for the Pose recorder / download formats. They load as their own chunk (Main.PoseSrc), so a problem there can never stop the recorder from loading.
+X.L = {
+	out = out, toClip = toClip, act = act, runAct = runAct, copyAct = copyAct, addEntry = addEntry, entriesById = entriesById,
+	refreshExtra = refreshExtra, refreshAll = function() if refreshAll then refreshAll() end end, openAnimViewer = openAnimViewer,
+	openFXWindow = openFXWindow, fxWindows = fxWindows, details = details, animLabel = animLabel, requestRbxmx = requestRbxmx,
+	C = C, K = K, lp = lp,
+}
+;(getgenv and getgenv() or _G).__IX_X = X
 
 local function describeVFX(inst)
 	local c = inst.ClassName
@@ -34518,142 +34356,6 @@ function X.saveScriptFile(code, defaultName, btn)
 		end
 	end)
 end
-
--- ---------- download a script in other formats (viewer download button) ----------
-function X.pickList(anchor, opts, cb)
-	local gui = anchor and anchor:FindFirstAncestorWhichIsA("ScreenGui")
-	if not gui then return cb(opts[1][2]) end
-	if X.fmtPop then pcall(function() X.fmtPop:Destroy() end) X.fmtPop = nil end
-	local W, H = 270, 6 + #opts * 30
-	local f = Instance.new("Frame")
-	f.Name = "IXFormat"
-	f.BackgroundColor3 = Color3.fromRGB(36, 36, 36)
-	f.BorderSizePixel = 0
-	f.ZIndex = 900
-	f.Active = true
-	f.Size = UDim2.fromOffset(W, H)
-	local st = Instance.new("UIStroke")
-	st.Color = Color3.fromRGB(80, 80, 80)
-	st.Parent = f
-	local conn
-	local function close()
-		if conn then conn:Disconnect() conn = nil end
-		pcall(function() f:Destroy() end)
-		if X.fmtPop == f then X.fmtPop = nil end
-	end
-	for i, o in ipairs(opts) do
-		local b = K.newButton(f, o[1], i == 1 and C.btn or C.sel)
-		b.Position = UDim2.fromOffset(5, 3 + (i - 1) * 30)
-		b.Size = UDim2.fromOffset(W - 10, 26)
-		b.ZIndex = 901
-		b.MouseButton1Click:Connect(function()
-			close()
-			cb(o[2])
-		end)
-	end
-	local inset = gui.IgnoreGuiInset and Vector2.zero or game:GetService("GuiService"):GetGuiInset()
-	local ap, as = anchor.AbsolutePosition - inset, anchor.AbsoluteSize
-	local view = gui.AbsoluteSize
-	local x = math.clamp(ap.X + as.X - W, 0, math.max(0, view.X - W))
-	local y = ap.Y + as.Y + 2
-	if y + H > view.Y then y = ap.Y - H - 2 end
-	f.Position = UDim2.fromOffset(x, math.clamp(y, 0, math.max(0, view.Y - H)))
-	f.Parent = gui
-	X.fmtPop = f
-	conn = game:GetService("UserInputService").InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			local pos = Vector2.new(input.Position.X, input.Position.Y)
-			local fp, fs = f.AbsolutePosition, f.AbsoluteSize
-			if not (pos.X >= fp.X and pos.X <= fp.X + fs.X and pos.Y >= fp.Y and pos.Y <= fp.Y + fs.Y) then close() end
-		end
-	end)
-end
-
-X.XML_ROOT = '<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">\n'
-
-function X.xmlEsc(v)
-	return (tostring(v):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"):gsub('"', "&quot;"))
-end
-
-function X.xmlScriptItem(ref, name, src)
-	local safe = src:gsub("%]%]>", "]]]]><![CDATA[>")
-	return '<Item class="LocalScript" referent="' .. ref .. '"><Properties><string name="Name">' .. X.xmlEsc(name)
-		.. '</string><bool name="Disabled">false</bool><ProtectedString name="Source"><![CDATA[' .. safe
-		.. ']]></ProtectedString></Properties></Item>\n'
-end
-
--- the Items inside a saved .rbxmx (without its header), so they can be placed in a bigger file
-function X.xmlInner(xml)
-	local inner = xml:match("<roblox[^>]*>(.*)</roblox>") or xml
-	inner = inner:gsub("<Meta[^>]*/>", ""):gsub("<Meta[^>]*>.-</Meta>", ""):gsub("<External>.-</External>", "")
-	return inner
-end
-
-function X.xmlPlace(scriptXml, extraXml)
-	local parts = {
-		X.XML_ROOT,
-		'<Item class="StarterPlayer" referent="XIPL"><Properties><string name="Name">StarterPlayer</string></Properties>',
-		'<Item class="StarterPlayerScripts" referent="XIPS"><Properties><string name="Name">StarterPlayerScripts</string></Properties>',
-		scriptXml,
-		'</Item></Item>\n',
-	}
-	if extraXml and extraXml ~= "" then
-		parts[#parts + 1] = '<Item class="ReplicatedStorage" referent="XIRS"><Properties><string name="Name">ReplicatedStorage</string></Properties>'
-			.. extraXml .. '</Item>\n'
-	end
-	parts[#parts + 1] = "</roblox>"
-	return table.concat(parts)
-end
-
-function X.codeDownload(code, defaultName, btn, animId)
-	if not writefile then return X.saveScriptFile(code, defaultName, btn) end
-	local isAnim = type(animId) == "string" and (details[animId] ~= nil or animLabel[animId] ~= nil)
-	local opts = {
-		{ "Script (.lua)", "lua" },
-		{ "Text (.txt)", "txt" },
-		{ "Studio model with the script (.rbxmx)", "rbxmx" },
-		{ "Studio place with the script (.rbxlx)", "rbxlx" },
-	}
-	if isAnim then
-		opts[#opts + 1] = { "Animation only - KeyframeSequence (.rbxmx)", "anim" }
-		opts[#opts + 1] = { "Place: animation + script (.rbxlx)", "animplace" }
-	end
-	X.pickList(btn, opts, function(fmt)
-		X.prompt("Name for the file", defaultName or "Script", function(text)
-			local nm = tostring(text or ""):gsub("[^%w%-_ %.]", ""):gsub("^%s+", ""):gsub("%s+$", "")
-			nm = nm:gsub("%.lua$", ""):gsub("%.txt$", ""):gsub("%.rbxmx?$", ""):gsub("%.rbxlx?$", "")
-			if nm == "" then nm = defaultName or "Script" end
-			local function put(data, ext, suffix)
-				local dir = "RecorderPP_Scripts"
-				pcall(function() if makefolder and not (isfolder and isfolder(dir)) then makefolder(dir) end end)
-				local path = X.uniquePath(dir .. "/" .. nm .. (suffix or ""), "." .. ext)
-				local ok, err = pcall(writefile, path, data)
-				out(ok and ("Saved " .. path .. " (in your executor's workspace folder)") or ("Save failed: " .. tostring(err)))
-				if btn and btn.Parent then K.flash(btn, ok and "Saved!" or "Fail") end
-			end
-			if fmt == "lua" then return put(code, "lua") end
-			if fmt == "txt" then return put(code, "txt") end
-			if fmt == "rbxmx" then
-				return put(X.XML_ROOT .. X.xmlScriptItem("XISC", nm, code) .. "</roblox>", "rbxmx")
-			end
-			if fmt == "rbxlx" then
-				return put(X.xmlPlace(X.xmlScriptItem("XISC", nm, code)), "rbxlx")
-			end
-			if btn and btn.Parent then btn.Text = "Working..." end
-			requestRbxmx(animId, function(ok, xml)
-				if btn and btn.Parent then task.delay(1, function() if btn.Parent then btn.Text = "" end end) end
-				if not ok then
-					out("Animation file failed: " .. tostring(xml))
-					if btn and btn.Parent then K.flash(btn, "Fail") end
-					return
-				end
-				if fmt == "anim" then return put(xml, "rbxmx", "_animation") end
-				put(X.xmlPlace(X.xmlScriptItem("XISC", nm, code), X.xmlInner(xml)), "rbxlx", "_place")
-			end)
-		end)
-	end)
-end
-
 
 -- ---------- edit a saved animation in the Anim Editor ----------
 function X.svEditAnim(id, btn)
@@ -43729,6 +43431,365 @@ if not mainWin.hosted then pcall(function()
 	f.Position = pos
 	holder:Destroy()
 end) end
+
+]=====]
+
+Main.PoseSrc = [=====[
+local G = (getgenv and getgenv() or _G)
+local X = G.__IX_X
+if not (X and X.L) then
+	warn("[Recorder ++] pose recorder: the recorder is not ready")
+	return
+end
+local L = X.L
+local out, toClip, act, runAct, copyAct, addEntry, entriesById = L.out, L.toClip, L.act, L.runAct, L.copyAct, L.addEntry, L.entriesById
+local refreshExtra, refreshAll, openAnimViewer, openFXWindow, fxWindows = L.refreshExtra, L.refreshAll, L.openAnimViewer, L.openFXWindow, L.fxWindows
+local details, animLabel, requestRbxmx, C, K, lp = L.details, L.animLabel, L.requestRbxmx, L.C, L.K, L.lp
+local RunService = game:GetService("RunService")
+
+-- ===== Pose recorder: records ANY movement of a rig =====
+-- Animations that are not in the game (private / not loadable ids, scripted or procedural movement, Transform or C0 tweens,
+-- a transformation's own joints) never go through an AnimationTrack, so the normal logger can't copy them.
+-- This reads the real position of every limb, frame by frame, and turns it into a normal frame-by-frame animation.
+X.pose = { on = false, n = 0, max = 120 }
+
+function X.poseNote(text)
+	out("Pose recorder: " .. text)
+	pcall(function()
+		game:GetService("StarterGui"):SetCore("SendNotification", { Title = "Pose recorder", Text = text, Duration = 4 })
+	end)
+end
+
+function X.poseStart(model)
+	if X.pose.on then return end
+	model = model or X.poseTarget or lp.Character
+	if not model or not model:FindFirstChildWhichIsA("Motor6D", true) then
+		return X.poseNote("no rig with joints found. Spawn your character first.")
+	end
+	local root = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart")
+	X.pose.n += 1
+	local S = {
+		model = model, root = root, origin = root and root.CFrame, motors = {}, times = {}, rootS = {},
+		t0 = os.clock(), id = "rec_" .. os.time() .. "_" .. X.pose.n,
+	}
+	X.pose.S, X.pose.on = S, true
+	local I = CFrame.new()
+
+	local function scan()
+		for _, m in ipairs(model:GetDescendants()) do
+			if m:IsA("Motor6D") and not S.motors[m] and m.Part0 and m.Part1 then
+				local d = { name = m.Name, p0 = m.Part0.Name, p1 = m.Part1.Name, c0 = m.C0, c1 = m.C1, samples = {} }
+				-- joints that show up mid-recording are held at rest until then
+				for i, t in ipairs(S.times) do d.samples[i] = { t, I } end
+				S.motors[m] = d
+			end
+		end
+	end
+	scan()
+
+	-- effects (VFX / sounds / objects / camera) seen while recording are kept with this animation
+	pcall(function()
+		local hum = model:FindFirstChildOfClass("Humanoid")
+		openFXWindow(S.id, hum or root, { Length = 15, TimePosition = 0, Looped = false })
+		local w = fxWindows[#fxWindows]
+		if w and w.id == S.id then
+			w.finish = math.huge
+			S.fxw = w
+		end
+	end)
+
+	S.conn = RunService.Heartbeat:Connect(function()
+		local now = os.clock() - S.t0
+		if now > X.pose.max then return X.poseStop() end
+		if now - (S.lastScan or -1) > 0.25 then
+			S.lastScan = now
+			scan()
+		end
+		local idx = #S.times + 1
+		S.times[idx] = now
+		for m, d in pairs(S.motors) do
+			local p0, p1 = m.Part0, m.Part1
+			local cf = d.last or I
+			if p0 and p1 and m.Parent then
+				-- what the Transform would have to be to put the limb where it really is (works for Transform, C0 and CFrame driven movement)
+				cf = d.c0:Inverse() * (p0.CFrame:Inverse() * p1.CFrame) * d.c1
+				d.last = cf
+			end
+			d.samples[idx] = { now, cf }
+		end
+		if S.root and S.root.Parent and S.origin then
+			S.rootS[#S.rootS + 1] = { now, S.origin:ToObjectSpace(S.root.CFrame) }
+		end
+	end)
+	X.poseNote("RECORDING " .. model.Name .. " - do the move, then press Record Pose again to stop (max " .. X.pose.max .. "s).")
+end
+
+function X.poseStop()
+	local S = X.pose.S
+	if not (X.pose.on and S) then return end
+	X.pose.on = false
+	if S.conn then S.conn:Disconnect() end
+	if S.fxw then S.fxw.finish = os.clock() + 0.3 end
+	if #S.times < 5 then return X.poseNote("nothing recorded (too short).") end
+	X.prompt("Name this animation", "Recorded animation", function(name)
+		local ok, err = pcall(X.poseFinish, S, name)
+		if not ok then X.poseNote("failed: " .. tostring(err)) end
+	end)
+end
+
+function X.poseToggle(model)
+	if X.pose.on then X.poseStop() else X.poseStart(model) end
+end
+
+function X.poseFinish(S, name)
+	name = (name and name ~= "") and name or "Recorded animation"
+	local t1 = S.times[1]
+	local list = {}
+	for _, d in pairs(S.motors) do
+		for _, smp in ipairs(d.samples) do smp[1] -= t1 end
+		list[#list + 1] = { motorName = d.name, part0 = d.p0, part1 = d.p1, samples = d.samples }
+	end
+	table.sort(list, function(a, b) return a.part1 < b.part1 end)
+
+	local hum = S.model:FindFirstChildOfClass("Humanoid")
+	local rig = hum and hum.RigType.Name or "Custom"
+	if not hum then
+		for _, d in ipairs(S.model:GetDescendants()) do
+			if d:IsA("Motor6D") and (d.Name == "Root" or d.Name == "RightShoulder" or d.Name == "Waist") then rig = "R15" break
+			elseif d:IsA("Motor6D") and (d.Name == "RootJoint" or d.Name == "Right Shoulder") then rig = "R6" break end
+		end
+	end
+
+	local id = S.id
+	local raw = { motors = list, looped = false, priorityName = "Action", priorityValue = Enum.AnimationPriority.Action.Value }
+	local rec = K.buildRecord(id, raw, rig)
+	rec.source = "recorded live"
+	details[id] = rec
+	animLabel[id] = name
+	X.lens[id] = rec.length
+
+	-- movement of the body while it played (dash, jump...), same format the movement logger uses
+	local rs = S.rootS
+	if #rs >= 3 then
+		local samples, lastT = {}, -1
+		for _, smp in ipairs(rs) do
+			local t = smp[1] - t1
+			if t - lastT >= 1 / 30 or #samples == 0 then
+				samples[#samples + 1] = { math.max(t, 0), smp[2] }
+				lastT = t
+			end
+		end
+		local maxH, maxUp, maxAbsY, maxRot = 0, 0, 0, 0
+		for _, smp in ipairs(samples) do
+			local pos = smp[2].Position
+			maxH = math.max(maxH, Vector3.new(pos.X, 0, pos.Z).Magnitude)
+			maxUp = math.max(maxUp, pos.Y)
+			maxAbsY = math.max(maxAbsY, math.abs(pos.Y))
+			local _, ang = smp[2]:ToAxisAngle()
+			maxRot = math.max(maxRot, math.abs(ang))
+		end
+		if #samples >= 3 and not (maxH < 0.75 and maxAbsY < 0.75 and maxRot < 0.5) then
+			X.rootRec[X.rootKey(id)] = { samples = samples, maxH = maxH, maxHoriz = maxH, maxUp = maxUp }
+		end
+	end
+
+	X.poseEntry(id, name, rec, S)
+	X.poseNote(string.format("saved \"%s\" - %.2fs, %d joints moved, %d frames. It is in the Animations tab.", name, rec.length, #rec.joints, rec.rawFrames))
+end
+
+function X.poseEntry(id, name, rec, S)
+	local function codeBtn(text, mode, w)
+		return act(text, function(btn)
+			local ok, code = pcall(K.buildAnimCode, id, mode)
+			if not ok then error(code) end
+			toClip(code, "the frame-by-frame script")
+			K.flash(btn, "Copied!")
+		end, C.sel, 1, w)
+	end
+	local actions = {
+		codeBtn("Copy", nil, 1),
+		codeBtn("Full-FX-CUTSCENE", "cut", 2.2),
+		runAct(function() K.playAnim(id) end, 1, 0.9),
+		act("VIEW FULL CODE", function() openAnimViewer(id) end, C.sel, 1, 2.2),
+		copyAct("ID", function() return id end, "the animation id", 2),
+		act("Preview", function() X.pvOpen(id, nil) end, C.green, 3),
+		act("FX Editor", function() X.edOpen(id) end, C.sel, 3),
+		act("Reset FX", function(btn) X.resetFX(id, btn) end, C.btn, 3),
+		act("Anim Editor", function() X.aeOpen(id) end, C.sel, 3),
+		{ line = 3, color = C.sel, state = function() return X.convLabel(id), false end, fn = function(btn) X.convCopy(id, btn) end },
+		{ line = 2, color = C.green, state = function() local r = X.sv.map[id] return r and "Saved (tap to remove)" or "Save", r ~= nil end,
+			fn = function(btn)
+				if X.sv.map[id] then
+					X.svToggle(id)
+					refreshAll()
+				else
+					X.saveAllBtn(id, btn)
+					task.delay(1.5, refreshAll)
+				end
+			end },
+		{ line = 2, color = C.btn, state = function() local r = X.sv.map[id] return (r and r.fav) and "Unfav" or "Fav", r ~= nil and r.fav == true end,
+			fn = function()
+				X.svFav(id, animLabel[id] or name)
+				refreshAll()
+			end },
+	}
+	local ownerName = S.model.Name
+	local detail = string.format("%s\nRecorded live | Len: %.2fs | Joints moved: %d | Frames: %d\nAnimation that is not in the game (read from the real limb positions)",
+		id, rec.length, #rec.joints, rec.rawFrames)
+	local meta = { name = name, len = rec.length, who = (S.model == lp.Character) and (ownerName .. " (you)") or ownerName, loc = S.model.Parent and S.model.Parent.Name or "?", rig = rec.rig }
+	local ent = addEntry("Anim", id, name, detail, id, actions, C.anim, meta)
+	if ent then
+		entriesById[id] = entriesById[id] or {}
+		table.insert(entriesById[id], ent)
+		refreshExtra(id)
+	end
+	refreshAll()
+end
+
+do
+	local Lg = (getgenv and getgenv() or _G).__RPP_Logger
+	if Lg then
+		Lg.recordPose = function() X.poseToggle() end
+		Lg.recordPoseOf = function(model) X.poseToggle(model) end
+	end
+end
+
+
+-- ---------- download a script in other formats (viewer download button) ----------
+function X.pickList(anchor, opts, cb)
+	local gui = anchor and anchor:FindFirstAncestorWhichIsA("ScreenGui")
+	if not gui then return cb(opts[1][2]) end
+	if X.fmtPop then pcall(function() X.fmtPop:Destroy() end) X.fmtPop = nil end
+	local W, H = 270, 6 + #opts * 30
+	local f = Instance.new("Frame")
+	f.Name = "IXFormat"
+	f.BackgroundColor3 = Color3.fromRGB(36, 36, 36)
+	f.BorderSizePixel = 0
+	f.ZIndex = 900
+	f.Active = true
+	f.Size = UDim2.fromOffset(W, H)
+	local st = Instance.new("UIStroke")
+	st.Color = Color3.fromRGB(80, 80, 80)
+	st.Parent = f
+	local conn
+	local function close()
+		if conn then conn:Disconnect() conn = nil end
+		pcall(function() f:Destroy() end)
+		if X.fmtPop == f then X.fmtPop = nil end
+	end
+	for i, o in ipairs(opts) do
+		local b = K.newButton(f, o[1], i == 1 and C.btn or C.sel)
+		b.Position = UDim2.fromOffset(5, 3 + (i - 1) * 30)
+		b.Size = UDim2.fromOffset(W - 10, 26)
+		b.ZIndex = 901
+		b.MouseButton1Click:Connect(function()
+			close()
+			cb(o[2])
+		end)
+	end
+	local inset = gui.IgnoreGuiInset and Vector2.zero or game:GetService("GuiService"):GetGuiInset()
+	local ap, as = anchor.AbsolutePosition - inset, anchor.AbsoluteSize
+	local view = gui.AbsoluteSize
+	local x = math.clamp(ap.X + as.X - W, 0, math.max(0, view.X - W))
+	local y = ap.Y + as.Y + 2
+	if y + H > view.Y then y = ap.Y - H - 2 end
+	f.Position = UDim2.fromOffset(x, math.clamp(y, 0, math.max(0, view.Y - H)))
+	f.Parent = gui
+	X.fmtPop = f
+	conn = game:GetService("UserInputService").InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			local pos = Vector2.new(input.Position.X, input.Position.Y)
+			local fp, fs = f.AbsolutePosition, f.AbsoluteSize
+			if not (pos.X >= fp.X and pos.X <= fp.X + fs.X and pos.Y >= fp.Y and pos.Y <= fp.Y + fs.Y) then close() end
+		end
+	end)
+end
+
+X.XML_ROOT = '<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">\n'
+
+function X.xmlEsc(v)
+	return (tostring(v):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"):gsub('"', "&quot;"))
+end
+
+function X.xmlScriptItem(ref, name, src)
+	local safe = src:gsub("%]%]>", "]]]]><![CDATA[>")
+	return '<Item class="LocalScript" referent="' .. ref .. '"><Properties><string name="Name">' .. X.xmlEsc(name)
+		.. '</string><bool name="Disabled">false</bool><ProtectedString name="Source"><![CDATA[' .. safe
+		.. ']]></ProtectedString></Properties></Item>\n'
+end
+
+-- the Items inside a saved .rbxmx (without its header), so they can be placed in a bigger file
+function X.xmlInner(xml)
+	local inner = xml:match("<roblox[^>]*>(.*)</roblox>") or xml
+	inner = inner:gsub("<Meta[^>]*/>", ""):gsub("<Meta[^>]*>.-</Meta>", ""):gsub("<External>.-</External>", "")
+	return inner
+end
+
+function X.xmlPlace(scriptXml, extraXml)
+	local parts = {
+		X.XML_ROOT,
+		'<Item class="StarterPlayer" referent="XIPL"><Properties><string name="Name">StarterPlayer</string></Properties>',
+		'<Item class="StarterPlayerScripts" referent="XIPS"><Properties><string name="Name">StarterPlayerScripts</string></Properties>',
+		scriptXml,
+		'</Item></Item>\n',
+	}
+	if extraXml and extraXml ~= "" then
+		parts[#parts + 1] = '<Item class="ReplicatedStorage" referent="XIRS"><Properties><string name="Name">ReplicatedStorage</string></Properties>'
+			.. extraXml .. '</Item>\n'
+	end
+	parts[#parts + 1] = "</roblox>"
+	return table.concat(parts)
+end
+
+function X.codeDownload(code, defaultName, btn, animId)
+	if not writefile then return X.saveScriptFile(code, defaultName, btn) end
+	local isAnim = type(animId) == "string" and (details[animId] ~= nil or animLabel[animId] ~= nil)
+	local opts = {
+		{ "Script (.lua)", "lua" },
+		{ "Text (.txt)", "txt" },
+		{ "Studio model with the script (.rbxmx)", "rbxmx" },
+		{ "Studio place with the script (.rbxlx)", "rbxlx" },
+	}
+	if isAnim then
+		opts[#opts + 1] = { "Animation only - KeyframeSequence (.rbxmx)", "anim" }
+		opts[#opts + 1] = { "Place: animation + script (.rbxlx)", "animplace" }
+	end
+	X.pickList(btn, opts, function(fmt)
+		X.prompt("Name for the file", defaultName or "Script", function(text)
+			local nm = tostring(text or ""):gsub("[^%w%-_ %.]", ""):gsub("^%s+", ""):gsub("%s+$", "")
+			nm = nm:gsub("%.lua$", ""):gsub("%.txt$", ""):gsub("%.rbxmx?$", ""):gsub("%.rbxlx?$", "")
+			if nm == "" then nm = defaultName or "Script" end
+			local function put(data, ext, suffix)
+				local dir = "RecorderPP_Scripts"
+				pcall(function() if makefolder and not (isfolder and isfolder(dir)) then makefolder(dir) end end)
+				local path = X.uniquePath(dir .. "/" .. nm .. (suffix or ""), "." .. ext)
+				local ok, err = pcall(writefile, path, data)
+				out(ok and ("Saved " .. path .. " (in your executor's workspace folder)") or ("Save failed: " .. tostring(err)))
+				if btn and btn.Parent then K.flash(btn, ok and "Saved!" or "Fail") end
+			end
+			if fmt == "lua" then return put(code, "lua") end
+			if fmt == "txt" then return put(code, "txt") end
+			if fmt == "rbxmx" then
+				return put(X.XML_ROOT .. X.xmlScriptItem("XISC", nm, code) .. "</roblox>", "rbxmx")
+			end
+			if fmt == "rbxlx" then
+				return put(X.xmlPlace(X.xmlScriptItem("XISC", nm, code)), "rbxlx")
+			end
+			if btn and btn.Parent then btn.Text = "Working..." end
+			requestRbxmx(animId, function(ok, xml)
+				if btn and btn.Parent then task.delay(1, function() if btn.Parent then btn.Text = "" end end) end
+				if not ok then
+					out("Animation file failed: " .. tostring(xml))
+					if btn and btn.Parent then K.flash(btn, "Fail") end
+					return
+				end
+				if fmt == "anim" then return put(xml, "rbxmx", "_animation") end
+				put(X.xmlPlace(X.xmlScriptItem("XISC", nm, code), X.xmlInner(xml)), "rbxlx", "_place")
+			end)
+		end)
+	end)
+end
+
 
 ]=====]
 
