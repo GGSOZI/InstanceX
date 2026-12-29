@@ -15841,7 +15841,7 @@ Main = (function()
 				label.BackgroundTransparency = 0.45
 				label.BorderSizePixel = 0
 				label.TextColor3 = GREEN
-				label.Font = Enum.Font.GothamBold
+				label.Font = Enum.Font.SourceSansBold
 				label.TextSize = 14
 				label.Text = ""
 				label.Visible = false
@@ -16622,7 +16622,7 @@ Main = (function()
 				title.BackgroundTransparency = 1
 				title.Position = UDim2.new(0, 0, 0, 10)
 				title.Size = UDim2.new(1, 0, 0, 30)
-				title.Font = Enum.Font.GothamBold
+				title.Font = Enum.Font.SourceSansBold
 				title.TextSize = 22
 				title.TextColor3 = Color3.new(1, 1, 1)
 				title.Text = "Disconnected"
@@ -16637,7 +16637,7 @@ Main = (function()
 				msg.BackgroundTransparency = 1
 				msg.Position = UDim2.new(0, 20, 0, 58)
 				msg.Size = UDim2.new(1, -40, 0, 140)
-				msg.Font = Enum.Font.Gotham
+				msg.Font = Enum.Font.SourceSans
 				msg.TextSize = 15
 				msg.TextWrapped = true
 				msg.TextColor3 = Color3.fromRGB(215, 215, 215)
@@ -16647,7 +16647,7 @@ Main = (function()
 				F.label.BackgroundTransparency = 1
 				F.label.Position = UDim2.new(0, 20, 1, -44)
 				F.label.Size = UDim2.new(1, -40, 0, 30)
-				F.label.Font = Enum.Font.GothamBold
+				F.label.Font = Enum.Font.SourceSansBold
 				F.label.TextSize = 15
 				F.label.TextColor3 = Color3.fromRGB(57, 255, 20)
 				F.label.Text = "Saving..."
@@ -18053,7 +18053,7 @@ Main = (function()
 				bar.BorderSizePixel = 0
 				bar.Active = true
 				bar.Parent = gui
-				Instance.new("UICorner", bar).CornerRadius = UDim.new(0, 6)
+				Instance.new("UICorner", bar).CornerRadius = UDim.new(0, 0)
 				local st = Instance.new("UIStroke", bar)
 				st.Color = Color3.fromRGB(70, 70, 70)
 				info = Instance.new("TextLabel")
@@ -18346,7 +18346,7 @@ Main = (function()
 				frame.BorderSizePixel = 0
 				frame.Active = true
 				frame.Parent = gui
-				Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 6)
+				Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 0)
 				local st = Instance.new("UIStroke", frame)
 				st.Color = Color3.fromRGB(70, 70, 70)
 
@@ -18813,7 +18813,7 @@ Main = (function()
 	Main.DefaultOptions = function()
 		return {
 			ButtonAlpha = 0.2, ButtonText = "InstanceX", ButtonSize = "Normal", Corner = 6, ToggleKey = "None", AutoOpen = false,
-			WindowCorner = 6, CobaltV = 0, MinTextSize = 14, Restyle = true, SpyAuto = false, SpyAutoV = 2, Look = "Classic",
+			WindowCorner = 0, CobaltV = 0, MinTextSize = 14, Restyle = true, SpyAuto = false, SpyAutoV = 2, Look = "Classic",
 			Tool = { scripts = true, sounds = true, anims = true, fx = true, gui = true, attrs = true, other = true },
 		}
 	end
@@ -18844,7 +18844,7 @@ Main = (function()
 				end
 			end
 		end)
-		if o.CobaltV ~= 1 then o.Corner, o.WindowCorner = 6, 6 end
+		if o.CobaltV ~= 1 then o.Corner, o.WindowCorner = 0, 0 end
 		o.ButtonAlpha = math.clamp(o.ButtonAlpha, 0, 0.8)
 		o.Corner = math.clamp(math.floor(o.Corner), 0, 16)
 		o.WindowCorner = math.clamp(math.floor(o.WindowCorner), 0, 12)
@@ -18907,9 +18907,9 @@ Main = (function()
 		return (Main.Palette and Main.Palette.sel) or Settings.Theme.ListSelection
 	end
 	local FONT_MAP = {
-		[Enum.Font.SourceSans] = Enum.Font.GothamMedium, [Enum.Font.SourceSansSemibold] = Enum.Font.GothamMedium,
-		[Enum.Font.SourceSansBold] = Enum.Font.GothamBold, [Enum.Font.Arial] = Enum.Font.GothamMedium,
-		[Enum.Font.ArialBold] = Enum.Font.GothamBold, [Enum.Font.Legacy] = Enum.Font.GothamMedium,
+		[Enum.Font.SourceSans] = Enum.Font.SourceSans, [Enum.Font.SourceSansSemibold] = Enum.Font.SourceSans,
+		[Enum.Font.SourceSansBold] = Enum.Font.SourceSansBold, [Enum.Font.Arial] = Enum.Font.SourceSans,
+		[Enum.Font.ArialBold] = Enum.Font.SourceSansBold, [Enum.Font.Legacy] = Enum.Font.SourceSans,
 	}
 	local function addStroke(o, thick, transp)
 		local st = Instance.new("UIStroke")
@@ -19110,7 +19110,7 @@ Main = (function()
 			b.Font = Enum.Font.SourceSansBold
 			b.TextSize = 16
 			local uc = Instance.new("UICorner")
-			uc.CornerRadius = UDim.new(0, 6)
+			uc.CornerRadius = UDim.new(0, 0)
 			uc.Parent = b
 			b.Parent = g
 			b.MouseButton1Click:Connect(function() Main.SetGuiHidden(false) end)
@@ -21354,6 +21354,7 @@ function K.genDetailedCode(id, rig, length, looped, joints, fx, note)
 	add('local RunService = game:GetService("RunService")')
 	add("local lp = Players.LocalPlayer")
 	add("")
+	add("-- ================= SETTINGS =================")
 	add("local LENGTH = " .. K.num(length))
 	add("local SPEED = 1")
 	add(string.format("local RIG = %q -- rig type this was captured on (must match yours)", rig))
@@ -21372,6 +21373,7 @@ function K.genDetailedCode(id, rig, length, looped, joints, fx, note)
 		add("local MOVE_ROOT, MOVE_SCALE = false, 1")
 	end
 	add("")
+	add("-- ================= JOINTS =================")
 	add("local JOINTS = { -- the Motor6D joints this animation moves")
 	for _, j in ipairs(joints) do
 		add(string.format("\t[%q] = true, -- %s  (%s -> %s)", j.name, j.part1, j.part0, j.part1))
@@ -21379,6 +21381,7 @@ function K.genDetailedCode(id, rig, length, looped, joints, fx, note)
 	add("}")
 	add("")
 	add("-- one entry per frame: dt = seconds since the previous frame, j = where every joint goes")
+	add("-- ================= FRAMES =================")
 	add("local frames = {")
 	local base = joints[1].frames
 	for i = 1, #base do
@@ -21397,6 +21400,7 @@ function K.genDetailedCode(id, rig, length, looped, joints, fx, note)
 	end
 	add("}")
 	add("")
+	add("-- ================= MOVEMENT =================")
 	if rr then
 		add("-- how you moved while the animation played: t = seconds since it started,")
 		add("-- cf = where your root went relative to where you were standing (facing = start)")
@@ -21414,8 +21418,36 @@ function K.genDetailedCode(id, rig, length, looped, joints, fx, note)
 		add(K.genFXBlock(fx))
 		add("")
 	end
+	add("-- ================= PLAYER =================")
 	add(PLAYBACK_CODE)
-	return table.concat(L, "\n")
+	local code = table.concat(L, "\n")
+	local victim = not K.noVictim and K.victimBlock and K.victimBlock(id)
+	if victim then code = victim .. "\n" .. code end
+	return code
+end
+
+-- the target's reaction, run next to the attack on the nearest NPC with the same rig
+function K.victimBlock(id)
+	local v = X.victimOf and X.victimOf[(tostring(id):gsub("#saved$", ""))]
+	if not (v and details[v.id] and X.npc) then return nil end
+	local ok, code = pcall(X.npc.genCode, v.id)
+	if not ok then return nil end
+	code = code:gsub("local AUTO = true", "local AUTO = false", 1)
+	code = code:gsub("local TARGET_PLAYERS = true", "local TARGET_PLAYERS = false", 1)
+	if v.rel then
+		local place = "local npc = TARGET_MODEL or nearestNpc()\n"
+		local parts = { v.rel:GetComponents() }
+		for i, n in ipairs(parts) do parts[i] = string.format("%.4f", n) end
+		local move = place
+			.. "\tlocal mine = lp.Character and lp.Character:FindFirstChild(\"HumanoidRootPart\")\n"
+			.. "\tlocal theirs = npc and npc:FindFirstChild(\"HumanoidRootPart\")\n"
+			.. "\tif mine and theirs then theirs.CFrame = mine.CFrame * CFrame.new(" .. table.concat(parts, ", ") .. ") end\n"
+		local a, b = code:find(place, 1, true)
+		if a then code = code:sub(1, a - 1) .. move .. code:sub(b + 1) end
+	end
+	return "-- ================= VICTIM (nearest NPC, same rig) =================\n"
+		.. "task.spawn(function()\ntask.wait(" .. string.format("%.3f", v.delay) .. ")\n"
+		.. code .. "\nend)\n\n-- ================= ATTACKER (you) =================\n"
 end
 
 function K.xmlEsc(s)
@@ -22116,7 +22148,7 @@ end
 
 local Th = {
 	list = {
-		{ name = "Cobalt", font = Enum.Font.GothamMedium, bold = Enum.Font.GothamBold, corner = 6, wcorner = 8, c = {
+		{ name = "Cobalt", font = Enum.Font.SourceSans, bold = Enum.Font.SourceSansBold, corner = 0, wcorner = 0, c = {
 			win = Color3.fromRGB(15, 15, 15),
 			title = Color3.fromRGB(25, 25, 25),
 			outline = Color3.fromRGB(31, 31, 31),
@@ -22134,7 +22166,7 @@ local Th = {
 			sfx = Color3.fromRGB(100, 210, 130),
 			con = Color3.fromRGB(170, 230, 170),
 		} },
-		{ name = "Dex Dark", font = Enum.Font.SourceSans, bold = Enum.Font.SourceSansBold, corner = 0, wcorner = 4, c = {
+		{ name = "Dex Dark", font = Enum.Font.SourceSans, bold = Enum.Font.SourceSansBold, corner = 0, wcorner = 0, c = {
 			win = Color3.fromRGB(45, 45, 45),
 			title = Color3.fromRGB(52, 52, 52),
 			outline = Color3.fromRGB(33, 33, 33),
@@ -22152,7 +22184,7 @@ local Th = {
 			sfx = Color3.fromRGB(130, 220, 130),
 			con = Color3.fromRGB(170, 230, 170),
 		} },
-		{ name = "Old Logger", font = Enum.Font.GothamMedium, bold = Enum.Font.GothamBold, corner = 5, wcorner = 8, c = {
+		{ name = "Old Logger", font = Enum.Font.SourceSans, bold = Enum.Font.SourceSansBold, corner = 0, wcorner = 0, c = {
 			win = Color3.fromRGB(22, 22, 30),
 			title = Color3.fromRGB(40, 40, 58),
 			outline = Color3.fromRGB(64, 64, 96),
@@ -22170,7 +22202,7 @@ local Th = {
 			sfx = Color3.fromRGB(120, 210, 130),
 			con = Color3.fromRGB(200, 255, 200),
 		} },
-		{ name = "Midnight Blue", font = Enum.Font.SourceSans, bold = Enum.Font.SourceSansBold, corner = 4, wcorner = 6, c = {
+		{ name = "Midnight Blue", font = Enum.Font.SourceSans, bold = Enum.Font.SourceSansBold, corner = 0, wcorner = 0, c = {
 			win = Color3.fromRGB(15, 20, 32),
 			title = Color3.fromRGB(24, 33, 54),
 			outline = Color3.fromRGB(50, 68, 105),
@@ -22188,7 +22220,7 @@ local Th = {
 			sfx = Color3.fromRGB(110, 225, 150),
 			con = Color3.fromRGB(150, 230, 190),
 		} },
-		{ name = "Dracula", font = Enum.Font.SourceSans, bold = Enum.Font.SourceSansBold, corner = 4, wcorner = 6, c = {
+		{ name = "Dracula", font = Enum.Font.SourceSans, bold = Enum.Font.SourceSansBold, corner = 0, wcorner = 0, c = {
 			win = Color3.fromRGB(40, 42, 54),
 			title = Color3.fromRGB(33, 34, 44),
 			outline = Color3.fromRGB(98, 114, 164),
@@ -22206,7 +22238,7 @@ local Th = {
 			sfx = Color3.fromRGB(80, 250, 123),
 			con = Color3.fromRGB(150, 240, 170),
 		} },
-		{ name = "Forest", font = Enum.Font.SourceSans, bold = Enum.Font.SourceSansBold, corner = 4, wcorner = 6, c = {
+		{ name = "Forest", font = Enum.Font.SourceSans, bold = Enum.Font.SourceSansBold, corner = 0, wcorner = 0, c = {
 			win = Color3.fromRGB(24, 32, 26),
 			title = Color3.fromRGB(34, 48, 38),
 			outline = Color3.fromRGB(70, 100, 76),
@@ -22224,7 +22256,7 @@ local Th = {
 			sfx = Color3.fromRGB(150, 230, 120),
 			con = Color3.fromRGB(170, 235, 170),
 		} },
-		{ name = "Crimson", font = Enum.Font.SourceSans, bold = Enum.Font.SourceSansBold, corner = 4, wcorner = 6, c = {
+		{ name = "Crimson", font = Enum.Font.SourceSans, bold = Enum.Font.SourceSansBold, corner = 0, wcorner = 0, c = {
 			win = Color3.fromRGB(32, 22, 24),
 			title = Color3.fromRGB(52, 30, 34),
 			outline = Color3.fromRGB(110, 60, 66),
@@ -22242,7 +22274,7 @@ local Th = {
 			sfx = Color3.fromRGB(140, 225, 140),
 			con = Color3.fromRGB(240, 200, 170),
 		} },
-		{ name = "Ocean", font = Enum.Font.GothamMedium, bold = Enum.Font.GothamBold, corner = 6, wcorner = 8, c = {
+		{ name = "Ocean", font = Enum.Font.SourceSans, bold = Enum.Font.SourceSansBold, corner = 0, wcorner = 0, c = {
 			win = Color3.fromRGB(14, 34, 40),
 			title = Color3.fromRGB(20, 52, 62),
 			outline = Color3.fromRGB(45, 100, 115),
@@ -22278,7 +22310,7 @@ local Th = {
 			sfx = Color3.fromRGB(110, 230, 130),
 			con = Color3.fromRGB(160, 230, 160),
 		} },
-		{ name = "Sunset", font = Enum.Font.GothamMedium, bold = Enum.Font.GothamBold, corner = 6, wcorner = 8, c = {
+		{ name = "Sunset", font = Enum.Font.SourceSans, bold = Enum.Font.SourceSansBold, corner = 0, wcorner = 0, c = {
 			win = Color3.fromRGB(38, 28, 36),
 			title = Color3.fromRGB(60, 38, 52),
 			outline = Color3.fromRGB(120, 80, 96),
@@ -22296,7 +22328,7 @@ local Th = {
 			sfx = Color3.fromRGB(150, 230, 150),
 			con = Color3.fromRGB(255, 215, 170),
 		} },
-		{ name = "Solarized Dark", font = Enum.Font.SourceSans, bold = Enum.Font.SourceSansBold, corner = 3, wcorner = 5, c = {
+		{ name = "Solarized Dark", font = Enum.Font.SourceSans, bold = Enum.Font.SourceSansBold, corner = 0, wcorner = 0, c = {
 			win = Color3.fromRGB(0, 43, 54),
 			title = Color3.fromRGB(7, 54, 66),
 			outline = Color3.fromRGB(88, 110, 117),
@@ -22782,7 +22814,7 @@ local function createWindow(opts)
 		b.Position = UDim2.new(1, x, 0, 2)
 		b:SetAttribute("NoCorner", true)
 		local uc = Instance.new("UICorner")
-		uc.CornerRadius = UDim.new(0, 4)
+		uc.CornerRadius = UDim.new(0, 0)
 		uc.Parent = b
 		local img = Instance.new("ImageLabel")
 		img.BackgroundTransparency = 1
@@ -24139,7 +24171,7 @@ end
 do
 	local page = newPage("Cutscene")
 	X.cutPage = page
-	lists.Cutscene = newList(page, UDim2.new(0, 0, 0, 98), UDim2.new(1, 0, 1, -98))
+	lists.Cutscene = newList(page, UDim2.new(0, 0, 0, 130), UDim2.new(1, 0, 1, -130))
 end
 
 do
@@ -27552,7 +27584,7 @@ do
 	frame.Draggable = true
 	frame.Parent = gui
 	local fc = Instance.new("UICorner")
-	fc.CornerRadius = UDim.new(0, 6)
+	fc.CornerRadius = UDim.new(0, 0)
 	fc.Parent = frame
 	local title = Instance.new("TextLabel")
 	title.Size = UDim2.new(1, -30, 0, 24)
@@ -34791,6 +34823,8 @@ do
 		hum.AnimationPlayed:Connect(function(tr)
 			if ownTracks[tr] or tr.Looped or tr.Priority == Enum.AnimationPriority.Core then return end
 			N.lastAttack = os.clock()
+			local anim = tr.Animation
+			if anim and anim.AnimationId ~= "" then N.myAttack = { id = anim.AnimationId, t = os.clock() } end
 		end)
 	end
 
@@ -34803,6 +34837,10 @@ do
 		if N.needAttack and now - N.lastAttack > 2 and now - N.lastInput > 1.5 then return end
 		st.cool = now
 		N.hits += 1
+		local mine = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+		local theirs = N.rootOf(model)
+		st.rel = (mine and theirs) and mine.CFrame:ToObjectSpace(theirs.CFrame) or nil
+		st.attack = (N.myAttack and now - N.myAttack.t <= 2.5) and N.myAttack or nil
 		task.spawn(function()
 			task.wait(N.after)
 			if Run.alive then pcall(N.collect, model, hum, now, true) end
@@ -34836,6 +34874,20 @@ do
 		local n = 0
 		for _, id in ipairs(order) do
 			if N.capture(id, picked[id], model) then n += 1 end
+		end
+		-- pair my attack with the first thing the target played after it
+		local st = N.state[hum]
+		local atk = auto and st and st.attack
+		if atk then
+			for _, id in ipairs(order) do
+				local e = picked[id]
+				if id ~= atk.id and e.t >= atk.t then
+					X.victimOf = X.victimOf or {}
+					X.victimOf[atk.id] = { id = id, delay = e.t - atk.t, rel = st.rel }
+					out("Victim animation linked: " .. tostring(e.name) .. ". Copy your attack again to include it.")
+					break
+				end
+			end
 		end
 		if n == 0 and not auto then
 			out("NPC capture: nothing new on " .. model.Name .. " (it has to play an animation first)")
@@ -35178,12 +35230,14 @@ end
 		local npcName = (cap and cap.npc) or (rec and rec.npc) or ""
 		local oldQ = QUALITY
 		QUALITY = "Full" -- every captured frame, so it plays like the original
+		K.noVictim = true
 		local okG, code = pcall(function()
 			local c = K.simplified(id)
 			local note = string.format("Frames: %d kept of %d sampled (quality: %s)", c.kept, c.total, QUALITY)
 			return K.genDetailedCode(id, d.rig, d.length, d.looped, c.joints, nil, note)
 		end)
 		QUALITY = oldQ
+		K.noVictim = false
 		if not okG then error(code) end
 		local fxText = N.fxBlock(id)
 		code = swap(code, PLAYBACK_CODE, fxText .. N.PLAY)
@@ -35968,12 +36022,13 @@ end
 	o.showRig = L0.showRig ~= false
 	o.loop = L0.loop == true
 	o.maxLen = 120
+	o.zoom = tonumber(L0.zoom) or 1
 	CT.SPEEDS = { 0.25, 0.5, 1, 1.5, 2 }
 	if not table.find(CT.SPEEDS, o.speed) then o.speed = 1 end
 	CT.PAT = { "camera", "cutscene", "cinematic", "camrig", "%f[%a]cam%f[%A]", "%f[%a]cam%d", "dolly", "crane" }
 
 	function CT.saveOpts()
-		return { auto = o.auto, rig = o.rig, fps = o.fps, space = o.space, speed = o.speed, showRig = o.showRig, loop = o.loop }
+		return { auto = o.auto, rig = o.rig, fps = o.fps, space = o.space, speed = o.speed, showRig = o.showRig, loop = o.loop, zoom = o.zoom }
 	end
 
 	-- ===== small helpers =====
@@ -36381,7 +36436,7 @@ end
 		local cam = workspace.CurrentCamera
 		if not cam or #s.frames < 2 then return end
 		local base = CFrame.identity
-		if o.space == "me" and s.root0 then
+		if (o.space == "me" or s.meCode) and s.root0 then
 			local ch = lp.Character
 			local root = ch and ch:FindFirstChild("HumanoidRootPart")
 			if root then base = root.CFrame * s.root0:Inverse() end
@@ -36392,6 +36447,22 @@ end
 		P.rig = CT.spawnRig(s, base)
 		pcall(function() RunService:UnbindFromRenderStep(CT.BP) end)
 		RunService:BindToRenderStep(CT.BP, Enum.RenderPriority.Last.Value, CT.playStep)
+		P.late = RunService.RenderStepped:Connect(function()
+			local c = workspace.CurrentCamera
+			if c and P.cf then
+				c.CFrame = P.cf
+				c.FieldOfView = math.clamp(P.fov / o.zoom, 1, 120)
+			end
+		end)
+		P.wheel = game:GetService("UserInputService").InputChanged:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.MouseWheel then
+				o.zoom = math.clamp(o.zoom * (1.12 ^ input.Position.Z), 0.25, 8)
+			end
+		end)
+		if s.meCode and loadstring then
+			local fn = loadstring(s.meCode)
+			if fn then task.spawn(fn) end
+		end
 		CT.render()
 	end
 
@@ -36415,7 +36486,8 @@ end
 		local k = math.clamp((t - a.t) / math.max(b.t - a.t, 1e-4), 0, 1)
 		cam.CameraType = Enum.CameraType.Scriptable
 		cam.CFrame = P.base * a.cf:Lerp(b.cf, k)
-		cam.FieldOfView = a.fov + (b.fov - a.fov) * k
+		P.cf, P.fov = cam.CFrame, a.fov + (b.fov - a.fov) * k
+		cam.FieldOfView = math.clamp(P.fov / o.zoom, 1, 120)
 		local rig = P.rig
 		if rig and a.pose then
 			for j, part in pairs(rig.map) do
@@ -36437,6 +36509,9 @@ end
 		local P = CT.play
 		if not P then return end
 		CT.play = nil
+		if P.late then P.late:Disconnect() end
+		if P.wheel then P.wheel:Disconnect() end
+		if P.s.meCode and _G.StopRecreatedAnim then pcall(_G.StopRecreatedAnim) end
 		pcall(function() RunService:UnbindFromRenderStep(CT.BP) end)
 		pcall(function() workspace:SetAttribute("_ReplayCam", nil) end)
 		local cam = workspace.CurrentCamera
@@ -36482,10 +36557,16 @@ end
 local oldType, oldFov = cam.CameraType, cam.FieldOfView
 local dur = frames[#frames].t
 local t0, i, done = os.clock(), 1, false
+local wheel = game:GetService("UserInputService").InputChanged:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseWheel then
+		ZOOM = math.clamp(ZOOM * (1.12 ^ input.Position.Z), 0.25, 8)
+	end
+end)
 
 local function stop()
 	if done then return end
 	done = true
+	if wheel then wheel:Disconnect() end
 	pcall(function() RunService:UnbindFromRenderStep(BIND) end)
 	cam.CameraType = oldType
 	cam.FieldOfView = oldFov
@@ -36500,7 +36581,7 @@ RunService:BindToRenderStep(BIND, Enum.RenderPriority.Last.Value, function()
 	local k = math.clamp((t - a.t) / math.max(b.t - a.t, 1e-4), 0, 1)
 	cam.CameraType = Enum.CameraType.Scriptable
 	cam.CFrame = base * a.cf:Lerp(b.cf, k)
-	cam.FieldOfView = a.fov + (b.fov - a.fov) * k
+	cam.FieldOfView = math.clamp((a.fov + (b.fov - a.fov) * k) / ZOOM, 1, 120)
 end)
 ]==]
 
@@ -36529,6 +36610,7 @@ end)
 		add("")
 		add(string.format("local SPACE = %q -- \"world\" = exact map position, \"me\" = relative to where you stand when it starts", o.space))
 		add("local SPEED = " .. tostring(o.speed))
+		add("local ZOOM = " .. CT.num(o.zoom, 3) .. " -- above 1 = zoom in, below 1 = zoom out (mouse wheel works while it plays)")
 		add("local ROOT0 = " .. (s.root0 and CT.cfStr(s.root0) or "CFrame.new()"))
 		add("-- { time, x, y, z, r00..r22 (CFrame), fov }")
 		add("local DATA = {")
@@ -36543,6 +36625,36 @@ end)
 		add("")
 		add(CT.PLAYER)
 		return table.concat(L, "\n")
+	end
+
+	-- camera script, plus my character when both were recorded together
+	function CT.full(s)
+		if not s.meCode then return CT.script(s) end
+		local cam = CT.script(s):gsub('local SPACE = "world"', 'local SPACE = "me"', 1)
+		return "-- ================= MY CHARACTER =================\ntask.spawn(function()\n" .. s.meCode
+			.. "\nend)\n\n-- ================= CAMERA =================\ntask.spawn(function()\n" .. cam .. "\nend)\n"
+	end
+
+	function CT.both()
+		if not X.pose then return out("Record Both: the pose recorder did not load.") end
+		if CT.bothOn then
+			CT.bothOn = false
+			CT.stop(true)
+			CT.waiting = CT.list[1] ~= CT.before and CT.list[1] or nil
+			if X.pose.on then X.poseStop() end
+		else
+			if CT.rec then CT.stop(true) end
+			if X.pose.on then X.poseStop() end
+			CT.before, CT.waiting = CT.list[1], nil
+			X.poseForCut = true
+			X.poseStart(lp.Character)
+			X.poseForCut = nil
+			if not X.pose.on then return end
+			X.pose.S.forCut = true
+			CT.bothOn = true
+			CT.start(false)
+		end
+		CT.render()
 	end
 
 	function CT.info(s)
@@ -36592,7 +36704,7 @@ end)
 		pcall(function() if makefolder and isfolder and not isfolder("InstanceX") then makefolder("InstanceX") end end)
 		local nm = tostring(s.name):gsub("[^%w%-_]", "_")
 		local file = "InstanceX/Cutscene_" .. nm .. "_" .. os.date("%H-%M-%S") .. ".lua"
-		local ok, err = pcall(writefile, file, Clip.stamp(CT.script(s)))
+		local ok, err = pcall(writefile, file, Clip.stamp(CT.full(s)))
 		if ok then
 			out("Saved the cutscene to workspace/" .. file)
 			K.flash(btn, "Saved")
@@ -36611,8 +36723,9 @@ end)
 		ui = {}
 		ui.bar1 = X.mkBar(page, 2, 30)
 		ui.bar2 = X.mkBar(page, 34, 30)
+		ui.bar3 = X.mkBar(page, 66, 30)
 		local st = Instance.new("TextLabel")
-		st.Position = UDim2.new(0, 6, 0, 68)
+		st.Position = UDim2.new(0, 6, 0, 100)
 		st.Size = UDim2.new(1, -12, 0, 18)
 		st.BackgroundTransparency = 1
 		st.TextColor3 = C.text
@@ -36623,7 +36736,7 @@ end)
 		st.Text = ""
 		st.Parent = page
 		local track = Instance.new("Frame")
-		track.Position = UDim2.new(0, 6, 0, 88)
+		track.Position = UDim2.new(0, 6, 0, 120)
 		track.Size = UDim2.new(1, -12, 0, 5)
 		track.BackgroundColor3 = C.code
 		track.BorderSizePixel = 0
@@ -36647,6 +36760,14 @@ end)
 			local ok, code = pcall(K.buildAnimCode, id, "cut")
 			if not ok then return out("Record Me: could not build the code: " .. tostring(code)) end
 			code = "-- " .. travel .. "\n" .. code
+			local s = CT.waiting
+			if s then
+				CT.waiting = nil
+				s.meCode = code
+				code = CT.full(s)
+				name = s.name
+				CT.render()
+			end
 			local nm = tostring(name):gsub("[^%w_%-]", "_")
 			local file = "InstanceX/Character_" .. nm .. "_" .. os.date("%H-%M-%S") .. ".lua"
 			local saved = pcall(function()
@@ -36670,6 +36791,20 @@ end)
 		local ui = CT.ui
 		CT.clearBar(ui.bar1)
 		CT.clearBar(ui.bar2)
+		CT.clearBar(ui.bar3)
+		X.mkTool(ui.bar3, CT.bothOn and "Stop both + save" or "Record Both", 130, CT.bothOn and C.danger or C.green, CT.both)
+		X.mkTool(ui.bar3, "Zoom out", 76, C.btn, function()
+			o.zoom = math.clamp(o.zoom / 1.2, 0.25, 8)
+			CT.render()
+		end)
+		X.mkTool(ui.bar3, "Zoom in", 70, C.btn, function()
+			o.zoom = math.clamp(o.zoom * 1.2, 0.25, 8)
+			CT.render()
+		end)
+		X.mkTool(ui.bar3, string.format("Zoom: %.2fx (reset)", o.zoom), 140, C.btn, function()
+			o.zoom = 1
+			CT.render()
+		end)
 		-- row 1: recording
 		local rec = CT.rec ~= nil
 		X.mkTool(ui.bar1, rec and "Stop + save" or "Record", 84, rec and C.danger or C.green, function()
@@ -36679,6 +36814,8 @@ end)
 		local me = X.pose ~= nil and X.pose.on
 		X.mkTool(ui.bar1, me and "Stop + code" or "Record Me", 104, me and C.danger or C.green, function()
 			if not X.pose then return out("Record Me: the pose recorder did not load.") end
+			if CT.bothOn then return CT.both() end
+			CT.waiting = nil
 			if X.pose.on then
 				X.poseStop()
 			else
@@ -36797,7 +36934,7 @@ end)
 				end)
 			end)
 			X.mkTool(tools, "Copy script", 92, C.sel, function(b)
-				local ok, code = pcall(CT.script, s)
+				local ok, code = pcall(CT.full, s)
 				if ok then
 					toClip(Clip.stamp(code), "the cutscene script")
 					K.flash(b, "Copied!")
@@ -36807,7 +36944,7 @@ end)
 				end
 			end)
 			X.mkTool(tools, "View code", 82, C.sel, function()
-				openViewer("Cutscene - " .. s.name, { { name = "Script", get = function(cb) cb(Clip.stamp(CT.script(s))) end } }, 1)
+				openViewer("Cutscene - " .. s.name, { { name = "Script", get = function(cb) cb(Clip.stamp(CT.full(s))) end } }, 1)
 			end)
 			X.mkTool(tools, "Info", 54, C.btn, function()
 				openViewer("Cutscene info - " .. s.name, { { name = "Info", get = function(cb) cb(CT.info(s)) end } }, 1)
@@ -36860,19 +36997,21 @@ end)
 	function CT.shutdown()
 		CT.stopPlay()
 		CT.rec = nil
-		pcall(function() RunService:UnbindFromRenderStep(CT.BR) end)
+		if CT.hb then CT.hb:Disconnect() end
 		pcall(function() RunService:UnbindFromRenderStep(CT.BP) end)
 		pcall(function() workspace:SetAttribute("_ReplayCam", nil) end)
 	end
 
-	pcall(function() RunService:UnbindFromRenderStep(CT.BR) end)
-	RunService:BindToRenderStep(CT.BR, Enum.RenderPriority.Last.Value - 1, function()
+	if getgenv and getgenv().__CutHB then pcall(function() getgenv().__CutHB:Disconnect() end) end
+	CT.hb = RunService.Heartbeat:Connect(function()
 		local ok, err = pcall(CT.step)
 		if not ok and os.clock() - (CT.errT or 0) > 5 then
 			CT.errT = os.clock()
 			warn("[Cutscene] " .. tostring(err))
 		end
 	end)
+	if getgenv then getgenv().__CutHB = CT.hb end
+	table.insert(Run.conns, CT.hb)
 	pcall(CT.render)
 end)()
 
@@ -40870,7 +41009,7 @@ function X.dsDraw()
 		b.BorderSizePixel = 0
 		b.Text = text
 		b.TextColor3 = Color3.new(1, 1, 1)
-		b.Font = Enum.Font.GothamBold
+		b.Font = Enum.Font.SourceSansBold
 		b.TextScaled = true
 		b.ZIndex = z
 		local ar = Instance.new("UIAspectRatioConstraint")
@@ -47871,7 +48010,7 @@ do
 	local okP, parentGui = pcall(function() return (gethui and gethui()) or game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui", 5) end)
 	gui = mk("ScreenGui", { Name = "CopyAnimPlayer", ResetOnSpawn = false, DisplayOrder = 50 }, (okP and parentGui) or nil)
 	local frame = mk("Frame", { Size = UDim2.new(0, 260, 0, 340), Position = UDim2.new(1, -270, 0.5, -170), BackgroundColor3 = BG, BorderSizePixel = 0, Active = true, Draggable = true }, gui)
-	mk("UICorner", { CornerRadius = UDim.new(0, 6) }, frame)
+	mk("UICorner", { CornerRadius = UDim.new(0, 0) }, frame)
 	mk("TextLabel", { Size = UDim2.new(1, -30, 0, 22), Position = UDim2.new(0, 8, 0, 0), BackgroundTransparency = 1, Text = "Copy player", TextColor3 = TXT,
 		Font = Enum.Font.SourceSansBold, TextSize = 16, TextXAlignment = Enum.TextXAlignment.Left }, frame)
 	local close = mk("TextButton", { Size = UDim2.new(0, 24, 0, 22), Position = UDim2.new(1, -26, 0, 0), BackgroundTransparency = 1, Text = "x", TextColor3 = TXT,
@@ -50914,7 +51053,7 @@ function L.toast(msg, secs)
 		t.Text = msg
 		t.ZIndex = 50
 		t.Parent = g
-		Instance.new("UICorner", t).CornerRadius = UDim.new(0, 6)
+		Instance.new("UICorner", t).CornerRadius = UDim.new(0, 0)
 		L.toastLbl = t
 		task.delay(secs or 3.5, function()
 			if L.toastLbl == t then
