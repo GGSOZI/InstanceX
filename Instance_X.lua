@@ -19498,7 +19498,7 @@ local excludedSFX = {}
 local blocked = {}
 local blockedLogged = {}
 X.blockV, X.blockS = {}, {}
-X.fxAll = true
+X.fxAll = false
 X.variants, X.strict = false, true
 X.lead = setmetatable({}, { __mode = "k" })
 X.vfxOff = setmetatable({}, { __mode = "k" })
@@ -20004,6 +20004,7 @@ function K.buildVFXEvent(inst, model, t)
 	if okE then ev.enabled = en end
 	if class == "ParticleEmitter" then
 		ev.emit = tonumber(inst:GetAttribute("EmitCount")) or 15
+		ev.delay = tonumber(inst:GetAttribute("EmitDelay"))
 		if not ev.enabled then ev.dur = inst.Lifetime.Max + 0.5 end
 	elseif class == "Beam" or class == "Trail" then
 		ev.att0 = K.attachMount(inst.Attachment0, model)
@@ -20957,7 +20958,7 @@ local function playFX(e)
 	fx:SetAttribute("_Replay", true)
 	fx.Name = e.name or cls
 	setProps(fx, e.props)
-	local life = (e.dur or 2) + 2
+	local life = (e.dur or 2) + 2 + (e.delay or 0)
 
 	if cls == "Highlight" then
 		fx.Adornee = fxChar
@@ -20995,6 +20996,7 @@ local function playFX(e)
 				task.spawn(function()
 					RunService.Heartbeat:Wait()
 					RunService.Heartbeat:Wait()
+					if e.delay then task.wait(e.delay) end
 					if fx.Parent then fx:Emit(e.emit or 10) end
 				end)
 			end
@@ -21024,13 +21026,9 @@ for _, e in ipairs(FX) do
 	task.spawn(function()
 		local t0 = os.clock()
 		while true do
-			local clock, waited = mine and _G.__AnimClock, os.clock() - t0
-			if e.tp and clock then
-				-- follow the animation itself, so lag or speed changes can't desync it
-				if clock >= e.tp or waited >= (e.t or 0) + 2 then break end
-			elseif waited >= (e.t or 0) then
-				break
-			end
+			local clock = mine and _G.__AnimClock
+			-- follow the animation's own clock, so lag or speed changes can't desync it
+			if (clock or os.clock() - t0) >= (e.t or 0) then break end
 			task.wait()
 		end
 		local ok, err = pcall(playFX, e)
@@ -21070,6 +21068,7 @@ function K.evStr(ev)
 	head[#head + 1] = string.format("name = %q", ev.name or "")
 	if ev.enabled ~= nil then head[#head + 1] = "enabled = " .. tostring(ev.enabled) end
 	if ev.emit then head[#head + 1] = "emit = " .. K.g(ev.emit) end
+	if ev.delay and ev.delay > 0 then head[#head + 1] = "delay = " .. K.g(ev.delay) end
 	if ev.dur then head[#head + 1] = "dur = " .. K.g(ev.dur) end
 	if ev.pos then head[#head + 1] = "pos = true" end
 	if ev.tp and ev.t == ev.tpt then head[#head + 1] = "tp = " .. K.g(ev.tp) end
@@ -26263,7 +26262,8 @@ local function recordFX(kind, inst, extra, at)
 	local root = K.getRoot()
 	local pos = fxWindows.pos(inst)
 	if root and (X.fxAll or kind == "gui" or (pos and (pos - root.Position).Magnitude < 150) or (pos == nil and kind == "sfx")) then
-		local mdl = inst:FindFirstAncestorOfClass("Model") or lp.Character
+		local mdl = inst:FindFirstAncestorOfClass("Model")
+		if not (mdl and mdl:FindFirstChild("HumanoidRootPart")) then mdl = lp.Character end
 		local ok, ev = pcall(build, inst, mdl, 0)
 		if ok and ev then
 			applyExtra(ev)
@@ -26357,9 +26357,13 @@ local function openFXWindow(id, animator, track)
 	end)
 
 	for _, item in ipairs(fxWindows.buf) do
-		if item.at >= w.start - 0.3 and item.at < now and fxBelongs(item.inst, w, item.pos) then
+		if item.at >= w.start - 0.08 and item.at < now and fxBelongs(item.inst, w, item.pos) then
 			local ev = table.clone(item.ev)
 			ev.t = math.max(item.at - w.start, 0)
+			if (item.kind == "vfx" or item.kind == "sfx") and ev.mount and item.inst.Parent then
+				local okM, mi = pcall(K.mountInfo, item.inst, w.model)
+				if okM and mi then ev.mount = mi end
+			end
 			table.insert(w.events, ev)
 			fxWindows.pend[ev] = fxWindows.pend[item.ev] or item.ev
 			w.live[#w.live + 1] = { inst = item.inst, ev = ev }
@@ -26394,7 +26398,7 @@ local function openFXWindow(id, animator, track)
 					w.live[#w.live + 1] = { inst = d, ev = ev }
 				end
 			elseif cls == "ParticleEmitter" and X.thorough and d:GetAttribute("EmitCount") then
-				local ok, ev = pcall(K.buildVFXEvent, d, model, tonumber(d:GetAttribute("EmitDelay")) or 0)
+				local ok, ev = pcall(K.buildVFXEvent, d, model, 0)
 				if ok and ev then
 					n += 1
 					table.insert(w.events, ev)
@@ -29580,7 +29584,7 @@ end
 local function watchVFX(inst)
 	if not VFX_CLASSES[inst.ClassName] then return end
 	if inst:GetAttribute("_LoggerClone") or inst:GetAttribute("_Replay") then return end
-	logVFX(inst)
+	task.defer(logVFX, inst, nil, os.clock())
 	if inst:IsA("ParticleEmitter") or inst:IsA("Beam") or inst:IsA("Trail")
 		or inst:IsA("Fire") or inst:IsA("Smoke") or inst:IsA("Light") or inst:IsA("Sparkles") or inst:IsA("Highlight") or inst:IsA("PostEffect") then
 		inst:GetPropertyChangedSignal("Enabled"):Connect(function()
@@ -30606,7 +30610,7 @@ function X.relatedFX(e)
 				out[#out + 1] = ev
 			end
 		elseif X.FXOK[cls] then
-			local ok, ev = pcall(K.buildVFXEvent, d, nil, tonumber(d:GetAttribute("EmitDelay")) or 0)
+			local ok, ev = pcall(K.buildVFXEvent, d, nil, 0)
 			if ok and ev then
 				ev.mount = { cf = CFrame.new() }
 				out[#out + 1] = ev
