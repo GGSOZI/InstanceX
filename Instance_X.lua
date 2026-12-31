@@ -21027,6 +21027,8 @@ for _, e in ipairs(FX) do
 		local t0 = os.clock()
 		while true do
 			local clock = mine and _G.__AnimClock
+			-- another playback script can leave a clock far ahead of this one; ignore it
+			if clock and clock > (os.clock() - t0) * 4 + 0.5 then clock = nil end
 			-- follow the animation's own clock, so lag or speed changes can't desync it
 			if (clock or os.clock() - t0) >= (e.t or 0) then break end
 			task.wait()
@@ -26397,7 +26399,7 @@ local function openFXWindow(id, animator, track)
 					table.insert(w.events, ev)
 					w.live[#w.live + 1] = { inst = d, ev = ev }
 				end
-			elseif cls == "ParticleEmitter" and X.thorough and d:GetAttribute("EmitCount") then
+			elseif cls == "ParticleEmitter" and X.thorough and d:GetAttribute("EmitCount") and d:GetAttribute("EmitDelay") then
 				local ok, ev = pcall(K.buildVFXEvent, d, model, 0)
 				if ok and ev then
 					n += 1
